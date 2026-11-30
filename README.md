@@ -99,9 +99,46 @@ re-filed PDFs. `Output/` is cleared at the start of each run, except
 `invoice_extraction_old.xlsx` and `invoice_extraction_merged.xlsx`, which hold
 manual review work used by `merge_reports.py`.
 
+### Where each PDF ends up
+
+Every input PDF is accounted for, and a reconciliation summary is printed at
+the end of each run:
+
+| Folder | Contents |
+|---|---|
+| `Output/<year>/` | Processed invoices, by invoice year |
+| `Output/Individual Flats/<year>/<site>/` | Invoices for work in a flat |
+| `Output/Not Morello/` | Invoices for other sites (Dumont, Corniche, Mono Tower) |
+| `Output/Duplicates/` | A second copy with the same filename, or the same type + invoice number + amount |
+| `Output/Failed/` | PDFs that errored or yielded no text |
+
+When two files are duplicates, the one kept is the one that isn't a
+"Copy of", then the one in the shallowest folder. This doesn't depend on
+processing order, so re-runs give the same result. Duplicate detection by
+invoice number is skipped for any PDF with missing fields, so a bad extraction
+can't hide a real invoice in `Duplicates/`.
+
+`_debug/<name>.txt` holds a per-PDF dump (parsed fields, line items, total
+check, raw text). Check it first when a value looks wrong.
+
+### Keeping manual review across re-runs
+
+1. Rename the reviewed workbook to `Output/invoice_extraction_old.xlsx`.
+2. Run `python extractpdfs.py` (the `_old` file is kept).
+3. Run `python merge_reports.py`. This copies `Manual complete`, `Comment`,
+   `in_scope` and cell comments onto matching rows of the fresh extraction and
+   writes `Output/invoice_extraction_merged.xlsx`. New invoices keep their
+   automatic `in_scope`.
+4. If rows didn't carry over, run `python check_merge.py` and open
+   `Output/merge_diagnostics.xlsx`.
+
+### Performance
+
 Parallelism: both `extractpdfs.py` and `classifypdfs.py` use one worker
 process per CPU core (minus one, max 8). Set `EXTRACT_WORKERS=N` to override,
-e.g. on a machine short on RAM.
+e.g. on a machine short on RAM. Each worker runs Tesseract single-threaded
+(`OMP_THREAD_LIMIT=1`, unless you set it yourself), and OCR pages are rendered
+to temporary files one at a time, so memory stays flat on long scans.
 
 Note: the HTML dashboard loads jQuery/DataTables from a CDN, so opening it
 requires internet access.
@@ -129,5 +166,15 @@ requires internet access.
   on Windows make sure you restarted the terminal after installing.
 - **OCR slow / no text** — Tesseract is only used for scanned PDFs; digitally
   created PDFs are read directly with pdfplumber.
+- **OCR fails on Windows although Poppler is installed:** set `POPPLER_PATH`
+  to the folder that contains `pdftoppm.exe` (e.g. `C:\poppler\bin`), or add
+  that folder to PATH.
+- **Run is slow or the machine runs out of memory:** lower the worker count,
+  e.g. `EXTRACT_WORKERS=2 python extractpdfs.py`.
 - **Reports open but no filter boxes** — the page needs internet access for
   the CDN scripts.
+
+## Project notes
+
+- `HANDOFF.md`: current state, how to run, open items. Read this first.
+- `PROGRESS.md`: dated log of past sessions.
