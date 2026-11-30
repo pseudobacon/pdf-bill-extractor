@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import openpyxl
 import pandas as pd
+from openpyxl.cell.cell import MergedCell
 from openpyxl.comments import Comment
 
 from excel_report import write_excel_report
@@ -107,10 +108,12 @@ def apply_metadata_to_excel(filepath, df, old_comments):
             )
 
             if comment_data:
-                ws.cell(
-                    row=new_row_num,
-                    column=col_idx
-                ).comment = Comment(
+                target = ws.cell(row=new_row_num, column=col_idx)
+                if isinstance(target, MergedCell):
+                    # Only the top-left cell of a merged block can hold a
+                    # comment; assigning to the others raises.
+                    target = ws.cell(row=_merged_top_row(ws, target), column=col_idx)
+                target.comment = Comment(
                     comment_data["text"],
                     comment_data["author"] or "Author",
                 )
@@ -165,12 +168,24 @@ def apply_metadata_to_excel(filepath, df, old_comments):
 
         row = next_row
 
+    # write_excel_report() has already merged the invoice-level columns.
+    # Merging an overlapping range again produces a workbook Excel has to
+    # "repair" on open, so only merge cells that aren't merged yet.
+    already_merged = {
+        (r, c)
+        for rng in ws.merged_cells.ranges
+        for r in range(rng.min_row, rng.max_row + 1)
+        for c in range(rng.min_col, rng.max_col + 1)
+    }
+
     for start_row, end_row in merge_groups:
 
         for col_idx in range(
             merge_start_col,
             merge_end_col + 1
         ):
+            if any((r, col_idx) in already_merged for r in range(start_row, end_row + 1)):
+                continue
             ws.merge_cells(
                 start_row=start_row,
                 start_column=col_idx,
@@ -179,6 +194,45 @@ def apply_metadata_to_excel(filepath, df, old_comments):
             )
 
     wb.save(filepath)
+
+
+def _merged_top_row(ws, cell):
+    for rng in ws.merged_cells.ranges:
+        if rng.min_col <= cell.column <= rng.max_col and rng.min_row <= cell.row <= rng.max_row:
+            return rng.min_row
+    return cell.row
+
+
+INVOICE_LEVEL_COLS = [
+    "file", "document_type", "invoice_date", "invoice_number",
+    "credit_number", "invoice_amount", "detail",
+]
+
+
+def fill_merged_invoice_cells(df):
+    """Restore values of vertically merged invoice-level cells, which
+    pd.read_excel returns only on an invoice's first row.
+
+    Fills within each invoice (a new invoice starts at each non-blank `file`)
+    rather than a plain ffill, which would leak e.g. a credit note's
+    credit_number into the next invoice whose credit_number is blank. With
+    `file` filled again, write_excel_report() also groups and merges each
+    invoice's rows correctly."""
+    cols = [c for c in INVOICE_LEVEL_COLS if c in df.columns]
+    if not cols:
+        return
+    if "file" not in df.columns:
+        df[cols] = df[cols].ffill()
+        return
+    file_col = df["file"].astype(object)
+    starts = file_col.notna() & file_col.astype(str).str.strip().ne("")
+    df[cols] = df.groupby(starts.cumsum())[cols].ffill()
+
+
+def is_manual_y(df, col="Manual complete"):
+    if col not in df.columns:
+        return pd.Series(False, index=df.index)
+    return df[col].fillna("").astype(str).str.strip().str.upper().eq("Y")
 
 
 def main():
@@ -264,15 +318,10 @@ def main():
     )
 
     #
-    # Fill merged invoice headers down
+    # Fill merged invoice headers down (merged cells read back as blank)
     #
-    old_df[header_key_cols] = (
-        old_df[header_key_cols].ffill()
-    )
-
-    fresh_df[header_key_cols] = (
-        fresh_df[header_key_cols].ffill()
-    )
+    fill_merged_invoice_cells(old_df)
+    fill_merged_invoice_cells(fresh_df)
 
     #
     # Build match keys
@@ -360,6 +409,16 @@ def main():
         validate="m:1",
     )
 
+    # in_scope is set automatically by the extractor and can be overridden by
+    # hand. Rows with no match in the old workbook (new invoices) have no
+    # manual value, so keep the fresh automatic one instead of blanking it.
+    if "in_scope" in manual_cols and "in_scope" in fresh_df.columns:
+        # (left join with validate="m:1" keeps fresh_df's row order)
+        unmatched = merged_df["_old_row"].isna().to_numpy()
+        merged_df["in_scope"] = merged_df["in_scope"].astype(object).where(
+            ~unmatched, fresh_df["in_scope"].to_numpy(dtype=object)
+        )
+
     matched_rows = (
         merged_df["_old_row"]
         .notna()
@@ -378,25 +437,8 @@ def main():
     print("MANUAL VALUE DIAGNOSTICS")
     print("=" * 80)
 
-    old_manual_count = (
-        old_df["Manual complete"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.upper()
-        .eq("Y")
-        .sum()
-    )
-
-    merged_manual_count = (
-        merged_df["Manual complete"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.upper()
-        .eq("Y")
-        .sum()
-    )
+    old_manual_count = is_manual_y(old_df).sum()
+    merged_manual_count = is_manual_y(merged_df).sum()
 
     print(f"Old Manual=Y    : {old_manual_count}")
     print(f"Merged Manual=Y : {merged_manual_count}")
@@ -420,14 +462,7 @@ def main():
     #
     # Find Manual=Y rows from old file that did not transfer
     #
-    old_manual = old_df[
-        old_df["Manual complete"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.upper()
-        .eq("Y")
-    ].copy()
+    old_manual = old_df[is_manual_y(old_df)].copy()
 
     old_manual["_debug_key"] = (
         old_manual["_match_key"]
@@ -435,14 +470,7 @@ def main():
         + old_manual["_match_occurrence"].astype(str)
     )
 
-    merged_manual = merged_df[
-        merged_df["Manual complete"]
-        .fillna("")
-        .astype(str)
-        .str.strip()
-        .str.upper()
-        .eq("Y")
-    ].copy()
+    merged_manual = merged_df[is_manual_y(merged_df)].copy()
 
     merged_manual_keys = set(
         merged_manual["_match_key"]

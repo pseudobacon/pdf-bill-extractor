@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 
+import os
 import re
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import pandas as pd
-import pdfplumber
-import pytesseract
-from pdf2image import convert_from_path
 
 from ocr_deps import ensure_ocr_ready
+from pdf_text import extract_text_ocr, extract_text_pdf, get_lines
 
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -18,6 +18,7 @@ OUTPUT_DIAG = BASE_DIR / "invoice_diagnostic.csv"
 OUTPUT_LAYOUTS = BASE_DIR / "invoice_layout_summary.csv"
 
 OCR_TEXT_THRESHOLD = 80
+MAX_WORKERS = int(os.environ.get("EXTRACT_WORKERS") or max(1, min((os.cpu_count() or 4) - 1, 8)))
 
 
 DATE_VALUE_PATTERNS = [
@@ -147,39 +148,8 @@ def list_pdfs():
     for folder in YEAR_FOLDERS:
         p = BASE_DIR / folder
         if p.exists() and p.is_dir():
-            pdfs.extend(sorted(p.rglob("*.pdf")))
+            pdfs.extend(sorted(p.rglob("*.[pP][dD][fF]")))
     return pdfs
-
-
-def clean_text(text: str) -> str:
-    text = text.replace("\r", "\n")
-    text = re.sub(r"[ \t]+", " ", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
-
-
-def extract_text_pdf(pdf_path: Path) -> str:
-    parts = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
-            # Added layout=True to stop pdfplumber from mashing text columns together
-            txt = page.extract_text(layout=True) or ""
-            if txt.strip():
-                parts.append(txt)
-    return clean_text("\n".join(parts))
-
-def extract_text_ocr(pdf_path: Path) -> str:
-    images = convert_from_path(str(pdf_path), dpi=300)
-    parts = []
-    for img in images:
-        txt = pytesseract.image_to_string(img)
-        if txt.strip():
-            parts.append(txt)
-    return clean_text("\n".join(parts))
-
-
-def get_lines(text: str):
-    return [x.strip() for x in text.splitlines() if x.strip()]
 
 
 def normalize_preview_line(line: str) -> str:
@@ -1013,6 +983,41 @@ def assign_layout_labels(df: pd.DataFrame) -> pd.DataFrame:
     return df.merge(order[["layout_signature", "layout_label"]], on="layout_signature", how="left")
 
 
+def safe_build_row(pdf: Path):
+    try:
+        return build_row(pdf)
+    except Exception as e:
+        return error_row(pdf, e)
+
+
+def error_row(pdf: Path, e: Exception):
+    return {
+        "relative_path": str(pdf.relative_to(BASE_DIR)),
+        "file_name": pdf.name,
+        "extract_method": "ERROR",
+        "text_length": 0,
+        "top_preview": "",
+        "layout_signature": "",
+        "document_type": "",
+        "invoice_number": "",
+        "credit_number": "",
+        "credited_invoice_number": "",
+        "invoice_date": "",
+        "invoice_amount": "",
+        "detail": "",
+        "detail_compact": "",
+        "line_item_count": 0,
+        "manual_review_required": "YES",
+        "invoice_candidates": "",
+        "credit_candidates": "",
+        "credited_invoice_candidates": "",
+        "date_candidates": "",
+        "amount_candidates": "",
+        "detail_candidates": "",
+        "diagnostic_notes": f"Script error: {e}",
+    }
+
+
 def main():
     ensure_ocr_ready()
     pdfs = list_pdfs()
@@ -1021,37 +1026,16 @@ def main():
         return
 
     rows = []
-    for pdf in pdfs:
-        try:
-            rows.append(build_row(pdf))
-            print(f"Processed: {pdf}")
-        except Exception as e:
-            rows.append({
-                "relative_path": str(pdf.relative_to(BASE_DIR)),
-                "file_name": pdf.name,
-                "extract_method": "ERROR",
-                "text_length": 0,
-                "top_preview": "",
-                "layout_signature": "",
-                "document_type": "",
-                "invoice_number": "",
-                "credit_number": "",
-                "credited_invoice_number": "",
-                "invoice_date": "",
-                "invoice_amount": "",
-                "detail": "",
-                "detail_compact": "",
-                "line_item_count": 0,
-                "manual_review_required": "YES",
-                "invoice_candidates": "",
-                "credit_candidates": "",
-                "credited_invoice_candidates": "",
-                "date_candidates": "",
-                "amount_candidates": "",
-                "detail_candidates": "",
-                "diagnostic_notes": f"Script error: {e}",
-            })
-            print(f"Failed: {pdf} -> {e}")
+    workers = min(MAX_WORKERS, len(pdfs))
+    print(f"Classifying {len(pdfs)} PDFs with {workers} worker(s)...")
+    with ProcessPoolExecutor(max_workers=workers) as executor:
+        # map() yields in input order, so the output stays deterministic.
+        for pdf, row in zip(pdfs, executor.map(safe_build_row, pdfs)):
+            rows.append(row)
+            if row["extract_method"] == "ERROR":
+                print(f"Failed: {pdf} -> {row['diagnostic_notes']}")
+            else:
+                print(f"Processed: {pdf}")
 
     df = pd.DataFrame(rows)
     df = assign_layout_labels(df)

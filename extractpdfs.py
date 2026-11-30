@@ -3,30 +3,20 @@
 
 import os
 import re
-from pathlib import Path
+import shutil
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from html import escape
+from pathlib import Path
 
 import pandas as pd
-import pdfplumber
-import pytesseract
-from pdf2image import convert_from_path
-
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font
-from openpyxl.utils import get_column_letter
-from html import escape
-
-import shutil
-from collections import defaultdict
 
 from excel_report import write_excel_report
 from ocr_deps import ensure_ocr_ready
 from html_report import generate_dashboard_html
 from exceptions_report import create_exceptions_report
-from report_common import (
-    build_total_mismatch_files,
-    choose_preferred_invoice_file,
-)
+from pdf_text import extract_text_pdf, get_lines
+from pdf_text import extract_text_ocr as _extract_text_ocr
+from report_common import build_total_mismatch_files, duplicate_keep_priority
 
 # =============================================================================
 # 1. CONFIGURATION & CONSTANTS
@@ -47,8 +37,15 @@ class Config:
     OUTPUT_HTML = OUTPUT_DIR / "invoice_extraction.html"
     EXCEPTIONS_HTML = OUTPUT_DIR / "extraction_exceptions.html"
 
+    # Files in Output/ that hold manual work and must survive a re-run
+    # (merge_reports.py reads the _old workbook and writes the _merged one).
+    PRESERVE_IN_OUTPUT = {"invoice_extraction_old.xlsx", "invoice_extraction_merged.xlsx"}
+
     OCR_TEXT_THRESHOLD = 80
-    MAX_WORKERS = max(1, min((os.cpu_count() or 4) - 1, 4))
+    # Each worker runs single-threaded Tesseract (see pdf_text.py), so one
+    # worker per core (leaving one free) is the sweet spot. Override with
+    # EXTRACT_WORKERS, e.g. to lower it on a machine short on RAM.
+    MAX_WORKERS = int(os.environ.get("EXTRACT_WORKERS") or max(1, min((os.cpu_count() or 4) - 1, 8)))
     TESSERACT_CONFIG = r"--oem 3 --psm 6"
 
 
@@ -232,14 +229,6 @@ class RegexPatterns:
 # 2. TEXT EXTRACTION & CLEANING
 # =============================================================================
 
-def clean_text(text: str) -> str:
-    text = text.replace("\r", "\n")
-    text = re.sub(r"[ \t]+", " ", text)
-    return re.sub(r"\n{3,}", "\n\n", text).strip()
-
-def get_lines(text: str):
-    return [x.strip() for x in text.splitlines() if x.strip()]
-
 def normalise_date(date_str: str) -> str:
     if not date_str: return ""
     try:
@@ -249,21 +238,8 @@ def normalise_date(date_str: str) -> str:
     except Exception:
         return date_str
 
-def extract_text_pdf(pdf_path: Path) -> str:
-    parts = []
-    with pdfplumber.open(pdf_path) as pdf:
-        for page in pdf.pages:
-            if txt := page.extract_text(layout=True):
-                if txt.strip(): parts.append(txt)
-    return clean_text("\n".join(parts))
-
 def extract_text_ocr(pdf_path: Path) -> str:
-    images = convert_from_path(str(pdf_path), dpi=300)
-    parts = []
-    for img in images:
-        if txt := pytesseract.image_to_string(img, config=Config.TESSERACT_CONFIG):
-            if txt.strip(): parts.append(txt)
-    return clean_text("\n".join(parts))
+    return _extract_text_ocr(pdf_path, config=Config.TESSERACT_CONFIG)
 
 
 # =============================================================================
@@ -375,18 +351,22 @@ def candidate_amounts(lines):
             candidates.append({"label": matched_label, "value": value})
     return candidates
 
+_DETAIL_HEADER_RES = [re.compile(p, re.I) for p in RegexPatterns.DETAIL_HEADERS]
+_DETAIL_STOP_RES = [re.compile(p, re.I) for p in RegexPatterns.DETAIL_STOPS]
+_WS_RE = re.compile(r"\s+")
+
 def candidate_detail_blocks(lines):
     candidates = []
     i = 0
     while i < len(lines):
         line = (lines[i] or "").strip()
-        clean_line = re.sub(r"\s+", " ", line)
-        if any(re.search(p, clean_line.lower(), re.I) for p in RegexPatterns.DETAIL_HEADERS):
+        clean_line = _WS_RE.sub(" ", line).lower()
+        if any(p.search(clean_line) for p in _DETAIL_HEADER_RES):
             block = []
             j = i + 1
             while j < len(lines):
-                nxt = re.sub(r"\s+", " ", (lines[j] or "")).strip()
-                if nxt and any(re.search(p, nxt.lower(), re.I) for p in RegexPatterns.DETAIL_STOPS):
+                nxt = _WS_RE.sub(" ", (lines[j] or "")).strip()
+                if nxt and any(p.search(nxt.lower()) for p in _DETAIL_STOP_RES):
                     break
                 if nxt:
                     block.append(nxt)
@@ -406,7 +386,7 @@ def pick_best_detail(candidates):
             low = ln.strip().lower()
             if low in {"charges", "charge", "description", "detail", "item detail", "price"}:
                 continue
-            if any(re.search(p, low, re.I) for p in RegexPatterns.DETAIL_HEADERS):
+            if any(p.search(low) for p in _DETAIL_HEADER_RES):
                 continue
             if re.fullmatch(r"\d{2}/\d{2}/\d{2,4}", low):
                 continue
@@ -457,6 +437,28 @@ def detect_flat_site(detail_text: str) -> str:
 # 4. CORE ORCHESTRATION & LINE ITEMS
 # =============================================================================
 
+# Lines dropped before line-item parsing (boilerplate and summary lines).
+_LINE_ITEM_DROP_RES = [re.compile(p, re.I) for p in RegexPatterns.LINE_ITEM_SKIP + RegexPatterns.LINE_ITEM_SUMMARY]
+
+# Points where several contract services run together on one line and must be
+# split into separate items. Deliberately case-sensitive.
+_SPLIT_ANCHOR_RE = re.compile("|".join([
+    # Explicitly checks for both, and refuses to split them apart
+    r"(?=Plant\s+Planned\s+Preventative\s+Maintenance)",
+    r"(?<!Plant\s)(?=Planned\s+Preventative\s+Maintenance)",
+
+    r"(?=Prepayment\s+Services,\s*Incontro)",
+    r"(?=Response\s+Maintenance\s+Services)",
+    r"(?=Credit\s+Billing\s+Services)",
+    r"(?=Debt\s+Management)",
+    r"(?=Hire\s+Contract)",
+    r"(?=Management\s+Service)",
+    r"(?=Data\s+Services)",
+    r"(?=Property\s+Cyclical\s+Maintenance)",
+    r"(?=Property\s+Standby\s+Engineer)",
+]))
+
+
 def extract_line_items(detail_text: str):
     items, matched_time_charge_descs = [], set()
     lines = [line.strip() for line in (detail_text or "").splitlines() if line.strip()]
@@ -470,28 +472,11 @@ def extract_line_items(detail_text: str):
             return False
         return True
 
-    SPLIT_ANCHORS = [
-        # FIXED: explicitly checks for both, and refuses to split them apart
-        r"(?=Plant\s+Planned\s+Preventative\s+Maintenance)",
-        r"(?<!Plant\s)(?=Planned\s+Preventative\s+Maintenance)",
-
-        r"(?=Prepayment\s+Services,\s*Incontro)",
-        r"(?=Response\s+Maintenance\s+Services)",
-        r"(?=Credit\s+Billing\s+Services)",
-        r"(?=Debt\s+Management)",
-        r"(?=Hire\s+Contract)",
-        r"(?=Management\s+Service)",
-        r"(?=Data\s+Services)",
-        r"(?=Property\s+Cyclical\s+Maintenance)",
-        r"(?=Property\s+Standby\s+Engineer)"
-    ]
-    split_pattern = re.compile("|".join(SPLIT_ANCHORS))
-
     raw_processed_lines = []
     for line in lines:
-        if any(re.search(p, line, re.I) for p in RegexPatterns.LINE_ITEM_SKIP + RegexPatterns.LINE_ITEM_SUMMARY):
+        if any(p.search(line) for p in _LINE_ITEM_DROP_RES):
             continue
-        parts = [p.strip() for p in split_pattern.split(line) if p.strip()]
+        parts = [p.strip() for p in _SPLIT_ANCHOR_RE.split(line) if p.strip()]
         raw_processed_lines.extend(parts)
 
     for line in raw_processed_lines:
@@ -741,6 +726,22 @@ def process_pdf(pdf_path_str: str):
                 except ValueError: pass
                 rows.append(row)
 
+            if not rows:
+                # Every line item was £0.00 (e.g. "Annual Fee = £0.00"). The
+                # invoice itself parsed fine, so keep one invoice-level row;
+                # with no rows it would be reported as unreadable and moved
+                # to Failed.
+                rows.append({
+                    **base_row,
+                    "line_description": "",
+                    "line_amount": "",
+                    "vat_amount": "",
+                    "line_total": "",
+                    "line_index": 0,
+                    "is_not_morello_file": is_not_morello,
+                    "category": "Not Morello" if is_not_morello else global_category,
+                })
+
         return {"pdf": rel_path, "rows": rows, "error": None, "missing_fields": missing_fields}
     except Exception as e:
         return {"pdf": rel_path, "rows": [], "error": str(e), "missing_fields": []}
@@ -755,19 +756,22 @@ def clear_output_directory():
     if output_dir.exists():
         print(f"Clearing old extraction assets from: {output_dir}")
         for item in output_dir.iterdir():
+            if item.name in Config.PRESERVE_IN_OUTPUT:
+                print(f"Keeping {item.name}")
+                continue
             try:
                 if item.is_dir(): shutil.rmtree(item)
                 else: item.unlink()
             except Exception as e:
                 print(f"Warning: Could not remove old artifact {item.name}: {e}")
 
-def duplicate_keep_priority(path_str: str):
-    name = Path(path_str).name.lower()
-    return (1 if "copy of" in name else 0, len(Path(path_str).parts), len(name), name)
-
 def deduplicate_inputs(pdfs):
+    """Keep one PDF per filename. The copy kept is the preferred one per
+    duplicate_keep_priority (not a "Copy of", shallowest path, ...), not
+    simply whichever sorts first."""
     unique_pdfs, seen_filenames, dup_names = [], {}, {}
-    for pdf in pdfs:
+    ordered = sorted(pdfs, key=lambda p: duplicate_keep_priority(str(p.relative_to(Config.BASE_DIR))))
+    for pdf in ordered:
         rel_path = str(pdf.relative_to(Config.BASE_DIR))
         if pdf.name in seen_filenames:
             if pdf.name not in dup_names:
@@ -776,7 +780,7 @@ def deduplicate_inputs(pdfs):
             continue
         seen_filenames[pdf.name] = rel_path
         unique_pdfs.append(pdf)
-    return unique_pdfs, dup_names
+    return sorted(unique_pdfs), dup_names
 
 def ensure_output_dirs():
     Config.OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -820,7 +824,10 @@ def copy_pdf_to_output(source_rel_path: str, category: str, row: dict | None = N
     return str(dest_path.relative_to(Config.OUTPUT_DIR))
 
 def make_html_link(rel_to_output: str) -> str:
-    return f'<a href="{escape(rel_to_output).replace("\\", "/")}" target="_blank">{escape(rel_to_output)}</a>'
+    # Backslash kept out of the f-string expression: that is a SyntaxError
+    # before Python 3.12, and the README supports 3.10+.
+    href = escape(rel_to_output).replace("\\", "/")
+    return f'<a href="{href}" target="_blank">{escape(rel_to_output)}</a>'
 
 
 # =============================================================================
@@ -852,160 +859,176 @@ def main():
     duplicate_count = 0
     classified_count = 0
 
-    with ProcessPoolExecutor(max_workers=min(Config.MAX_WORKERS, len(unique_pdfs))) as executor:
+    # Run extraction in parallel, then post-process in a fixed order. Handling
+    # results in completion order made it random which of two PDFs with the
+    # same invoice was kept and which was sent to Duplicates; now the preferred
+    # copy (duplicate_keep_priority) always wins.
+    results = []
+    workers = min(Config.MAX_WORKERS, len(unique_pdfs))
+    print(f"Extracting {len(unique_pdfs)} PDFs with {workers} worker(s)...")
+    with ProcessPoolExecutor(max_workers=workers) as executor:
         futures = {executor.submit(process_pdf, str(pdf)): pdf for pdf in unique_pdfs}
-        for future in as_completed(futures):
-            result = future.result()
-
-            if result["error"]:
-                print(f"Failed: {result['pdf']} -> {result['error']}")
-                error_files.append({"pdf": result["pdf"], "error": result["error"]})
-                failed_files.append(result["pdf"])
-                failed_count += 1
-                continue
-
-            if not result.get("rows"):
-                # No exception was raised, but nothing was extracted at all
-                # (e.g. blank scan, OCR returned nothing). Treat as failed so it
-                # is visible and moved to Output/Failed instead of disappearing.
-                reason = "No text/rows extracted from PDF (empty or unreadable content)"
-                print(f"Failed: {result['pdf']} -> {reason}")
-                error_files.append({"pdf": result["pdf"], "error": reason})
-                failed_files.append(result["pdf"])
-                failed_count += 1
-                continue
-
-            first_row = result["rows"][0]
-            invoice_key = (
-                (first_row.get("document_type") or "").strip().lower(),
-                (first_row.get("invoice_number") or "").strip().upper(),
-                (first_row.get("invoice_amount") or "").strip(),
-            )
-
-            # =================================================================
-            # FIX: Check data quality BEFORE duplicate detection.
-            #
-            # The original code checked for invoice-key duplicates whenever
-            # invoice_number and invoice_amount were both non-empty, WITHOUT
-            # verifying that the extraction was actually good. When multiple
-            # PDFs had bad extractions that produced the same wrong
-            # invoice_number + invoice_amount (e.g. from common boilerplate
-            # text, footers, or OCR artifacts), they were silently treated as
-            # duplicates and sent to the Duplicates folder — never appearing
-            # in the main output or in Failed.
-            #
-            # Now: if the PDF has ANY missing critical fields, we skip the
-            # duplicate check entirely. The PDF falls through to normal
-            # classification and appears in the output with its missing data
-            # flagged in the exceptions report.
-            #
-            # This ensures every input PDF is accounted for in the output.
-            # =================================================================
-            if result.get("missing_fields"):
-                # Extraction is incomplete — do NOT treat this as a duplicate
-                # candidate even if invoice_number/amount happen to match.
-                # Fall through to normal classification below.
-                pass
-            elif invoice_key[1] and invoice_key[2]:
-                if invoice_key in seen_invoice_keys:
-                    group_key = f"{invoice_key[0]} | {invoice_key[1]} | {invoice_key[2]}"
-                    if group_key not in duplicate_invoice_groups:
-                        duplicate_invoice_groups[group_key] = {"key": group_key, "kept": seen_invoice_keys[invoice_key]["pdf"], "discarded": []}
-                    duplicate_invoice_groups[group_key]["discarded"].append(result["pdf"])
-                    duplicate_results.append(result)
-                    duplicate_count += 1
-                    print(f"Skipped duplicate invoice: {result['pdf']}")
-                    continue
-                seen_invoice_keys[invoice_key] = result
-
-            if any(r.get("is_not_morello_file") for r in result["rows"]):
-                not_morello_results.append(result)
-                classified_count += 1
-                print(f"Classified as Outside Site (Not Morello): {result['pdf']}")
-            elif is_flat_visit_result(result):
-                flat_results.append(result)
-                classified_count += 1
-                print(f"Classified as Individual Flat: {result['pdf']}")
-            else:
-                kept_results.append(result)
-                classified_count += 1
-
-            if result.get("missing_fields"):
-                missing_data_files.append({"pdf": result["pdf"], "missing": result["missing_fields"]})
-            processed_count += 1
-            print(f"Processed: {result['pdf']}")
-
-        # =========================================================================
-        # FIX: Reconciliation print — verify every input PDF is accounted for.
-        # =========================================================================
-        filename_dup_count = sum(len(g["discarded"]) for g in duplicate_filename_groups.values())
-        total_accounted = (
-            classified_count
-            + failed_count
-            + duplicate_count
-            + filename_dup_count
-        )
-        print(f"\n{'='*60}")
-        print(f"RECONCILIATION")
-        print(f"{'='*60}")
-        print(f"  Total input PDFs:              {total_input}")
-        print(f"  Filename duplicates (to Dup):   {filename_dup_count}")
-        print(f"  Unique PDFs processed:          {len(unique_pdfs)}")
-        print(f"    - Classified (output):       {classified_count}")
-        print(f"    - Invoice-key dups (to Dup):  {duplicate_count}")
-        print(f"    - Failed (to Failed):         {failed_count}")
-        print(f"  Total accounted for:            {total_accounted + filename_dup_count}")
-        if total_accounted + filename_dup_count != total_input:
-            print(f"  *** WARNING: MISMATCH! {total_input - total_accounted - filename_dup_count} PDFs unaccounted for! ***")
-        print(f"{'='*60}\n")
-
-        output_path_map = {}
-        for result in kept_results:
-            output_rel = copy_pdf_to_output(result["pdf"], "kept", result["rows"][0])
-            output_path_map[result["pdf"]] = output_rel
-            for r in result["rows"]: r["file"] = output_rel
-
-        for result in flat_results:
-            output_rel = copy_pdf_to_output(result["pdf"], "flat", result["rows"][0])
-            output_path_map[result["pdf"]] = output_rel
-            for r in result["rows"]: r["file"] = output_rel
-
-        for result in not_morello_results:
-            output_rel = copy_pdf_to_output(result["pdf"], "not_morello", result["rows"][0])
-            output_path_map[result["pdf"]] = output_rel
-            for r in result["rows"]: r["file"] = output_rel
-
-        for result in duplicate_results:
-            output_path_map[result["pdf"]] = copy_pdf_to_output(result["pdf"], "duplicate")
-
-        # --- Move filename duplicates into Output/Duplicates ---
-        for group in duplicate_filename_groups.values():
-            for discarded_pdf in group["discarded"]:
-                try:
-                    output_path_map[discarded_pdf] = copy_pdf_to_output(discarded_pdf, "duplicate")
-                    print(f"Moved filename duplicate to Duplicates folder: {discarded_pdf}")
-                except Exception as e:
-                    print(f"Warning: could not move filename duplicate {discarded_pdf}: {e}")
-
-        # --- Move failed PDFs into Output/Failed ---
-        for rel_path in failed_files:
+        for done, future in enumerate(as_completed(futures), 1):
+            pdf = futures[future]
             try:
-                output_path_map[rel_path] = copy_pdf_to_output(rel_path, "failed")
-                print(f"Moved failed PDF to Failed folder: {rel_path}")
+                result = future.result()
+            except Exception as e:  # worker crashed (e.g. out of memory)
+                rel = str(pdf.relative_to(Config.BASE_DIR))
+                result = {"pdf": rel, "rows": [], "error": f"Worker failed: {e!r}", "missing_fields": []}
+            results.append(result)
+            print(f"[{done}/{len(futures)}] Extracted: {result['pdf']}")
+    results.sort(key=lambda r: duplicate_keep_priority(r["pdf"]))
+
+    for result in results:
+        if result["error"]:
+            print(f"Failed: {result['pdf']} -> {result['error']}")
+            error_files.append({"pdf": result["pdf"], "error": result["error"]})
+            failed_files.append(result["pdf"])
+            failed_count += 1
+            continue
+
+        if not result.get("rows"):
+            # No exception was raised, but nothing was extracted at all
+            # (e.g. blank scan, OCR returned nothing). Treat as failed so it
+            # is visible and moved to Output/Failed instead of disappearing.
+            reason = "No text/rows extracted from PDF (empty or unreadable content)"
+            print(f"Failed: {result['pdf']} -> {reason}")
+            error_files.append({"pdf": result["pdf"], "error": reason})
+            failed_files.append(result["pdf"])
+            failed_count += 1
+            continue
+
+        first_row = result["rows"][0]
+        invoice_key = (
+            (first_row.get("document_type") or "").strip().lower(),
+            (first_row.get("invoice_number") or "").strip().upper(),
+            (first_row.get("invoice_amount") or "").strip(),
+        )
+
+        # =================================================================
+        # FIX: Check data quality BEFORE duplicate detection.
+        #
+        # The original code checked for invoice-key duplicates whenever
+        # invoice_number and invoice_amount were both non-empty, WITHOUT
+        # verifying that the extraction was actually good. When multiple
+        # PDFs had bad extractions that produced the same wrong
+        # invoice_number + invoice_amount (e.g. from common boilerplate
+        # text, footers, or OCR artifacts), they were silently treated as
+        # duplicates and sent to the Duplicates folder — never appearing
+        # in the main output or in Failed.
+        #
+        # Now: if the PDF has ANY missing critical fields, we skip the
+        # duplicate check entirely. The PDF falls through to normal
+        # classification and appears in the output with its missing data
+        # flagged in the exceptions report.
+        #
+        # This ensures every input PDF is accounted for in the output.
+        # =================================================================
+        if result.get("missing_fields"):
+            # Extraction is incomplete — do NOT treat this as a duplicate
+            # candidate even if invoice_number/amount happen to match.
+            # Fall through to normal classification below.
+            pass
+        elif invoice_key[1] and invoice_key[2]:
+            if invoice_key in seen_invoice_keys:
+                group_key = f"{invoice_key[0]} | {invoice_key[1]} | {invoice_key[2]}"
+                if group_key not in duplicate_invoice_groups:
+                    duplicate_invoice_groups[group_key] = {"key": group_key, "kept": seen_invoice_keys[invoice_key]["pdf"], "discarded": []}
+                duplicate_invoice_groups[group_key]["discarded"].append(result["pdf"])
+                duplicate_results.append(result)
+                duplicate_count += 1
+                print(f"Skipped duplicate invoice: {result['pdf']}")
+                continue
+            seen_invoice_keys[invoice_key] = result
+
+        if any(r.get("is_not_morello_file") for r in result["rows"]):
+            not_morello_results.append(result)
+            classified_count += 1
+            print(f"Classified as Outside Site (Not Morello): {result['pdf']}")
+        elif is_flat_visit_result(result):
+            flat_results.append(result)
+            classified_count += 1
+            print(f"Classified as Individual Flat: {result['pdf']}")
+        else:
+            kept_results.append(result)
+            classified_count += 1
+
+        if result.get("missing_fields"):
+            missing_data_files.append({"pdf": result["pdf"], "missing": result["missing_fields"]})
+        processed_count += 1
+        print(f"Processed: {result['pdf']}")
+
+    # =========================================================================
+    # FIX: Reconciliation print — verify every input PDF is accounted for.
+    # =========================================================================
+    filename_dup_count = sum(len(g["discarded"]) for g in duplicate_filename_groups.values())
+    total_accounted = (
+        classified_count
+        + failed_count
+        + duplicate_count
+        + filename_dup_count
+    )
+    print(f"\n{'='*60}")
+    print(f"RECONCILIATION")
+    print(f"{'='*60}")
+    print(f"  Total input PDFs:              {total_input}")
+    print(f"  Filename duplicates (to Dup):   {filename_dup_count}")
+    print(f"  Unique PDFs processed:          {len(unique_pdfs)}")
+    print(f"    - Classified (output):       {classified_count}")
+    print(f"    - Invoice-key dups (to Dup):  {duplicate_count}")
+    print(f"    - Failed (to Failed):         {failed_count}")
+    print(f"  Total accounted for:            {total_accounted}")
+    if total_accounted != total_input:
+        print(f"  *** WARNING: MISMATCH! {total_input - total_accounted} PDFs unaccounted for! ***")
+    print(f"{'='*60}\n")
+
+    output_path_map = {}
+    for result in kept_results:
+        output_rel = copy_pdf_to_output(result["pdf"], "kept", result["rows"][0])
+        output_path_map[result["pdf"]] = output_rel
+        for r in result["rows"]: r["file"] = output_rel
+
+    for result in flat_results:
+        output_rel = copy_pdf_to_output(result["pdf"], "flat", result["rows"][0])
+        output_path_map[result["pdf"]] = output_rel
+        for r in result["rows"]: r["file"] = output_rel
+
+    for result in not_morello_results:
+        output_rel = copy_pdf_to_output(result["pdf"], "not_morello", result["rows"][0])
+        output_path_map[result["pdf"]] = output_rel
+        for r in result["rows"]: r["file"] = output_rel
+
+    for result in duplicate_results:
+        output_path_map[result["pdf"]] = copy_pdf_to_output(result["pdf"], "duplicate")
+
+    # --- Move filename duplicates into Output/Duplicates ---
+    for group in duplicate_filename_groups.values():
+        for discarded_pdf in group["discarded"]:
+            try:
+                output_path_map[discarded_pdf] = copy_pdf_to_output(discarded_pdf, "duplicate")
+                print(f"Moved filename duplicate to Duplicates folder: {discarded_pdf}")
             except Exception as e:
-                print(f"Warning: could not move failed PDF {rel_path} to Failed folder: {e}")
+                print(f"Warning: could not move filename duplicate {discarded_pdf}: {e}")
 
-        for g in [duplicate_filename_groups, duplicate_invoice_groups]:
-            for k, group in g.items():
-                group["kept"] = output_path_map.get(group["kept"], group["kept"])
-                group["discarded"] = [output_path_map.get(x, x) for x in group["discarded"]]
+    # --- Move failed PDFs into Output/Failed ---
+    for rel_path in failed_files:
+        try:
+            output_path_map[rel_path] = copy_pdf_to_output(rel_path, "failed")
+            print(f"Moved failed PDF to Failed folder: {rel_path}")
+        except Exception as e:
+            print(f"Warning: could not move failed PDF {rel_path} to Failed folder: {e}")
 
-        for item in error_files + missing_data_files:
-            item["pdf"] = output_path_map.get(item["pdf"], item["pdf"])
+    for g in [duplicate_filename_groups, duplicate_invoice_groups]:
+        for k, group in g.items():
+            group["kept"] = output_path_map.get(group["kept"], group["kept"])
+            group["discarded"] = [output_path_map.get(x, x) for x in group["discarded"]]
 
-        rows = []
-        for res in [kept_results, flat_results, not_morello_results]:
-            for r in res: rows.extend(r["rows"])
+    for item in error_files + missing_data_files:
+        item["pdf"] = output_path_map.get(item["pdf"], item["pdf"])
+
+    rows = []
+    for res in [kept_results, flat_results, not_morello_results]:
+        for r in res: rows.extend(r["rows"])
 
     if rows:
         df = pd.DataFrame(rows)

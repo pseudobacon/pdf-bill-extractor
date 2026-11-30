@@ -90,13 +90,19 @@ def apply_ocr_configuration():
             pytesseract.pytesseract.tesseract_cmd = report["tesseract"]
         except ImportError:
             pass
-    if report["pdftoppm"]:
-        try:
-            from pdf2image import configuration as pdf2image_config
-            pdf2image_config.poppler_path = str(Path(report["pdftoppm"]).parent)
-        except ImportError:
-            pass
+    global _POPPLER_DIR
+    # pdf2image has no global config; the directory must be passed to every
+    # convert_from_path() call (see poppler_path()).
+    _POPPLER_DIR = str(Path(report["pdftoppm"]).parent) if report["pdftoppm"] else None
     return report
+
+
+_POPPLER_DIR = None
+
+
+def poppler_path():
+    """Directory holding pdftoppm, for pdf2image's `poppler_path=` argument."""
+    return _POPPLER_DIR
 
 
 def _install_instructions(missing: list) -> str:

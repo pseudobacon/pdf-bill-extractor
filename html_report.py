@@ -1,32 +1,31 @@
 from html import escape
 import pandas as pd
-from excel_report import _grouped_ranges
 
-def _safe_str(val) -> str:
-    if val is None: return ""
-    if isinstance(val, float) and pd.isna(val): return ""
-    return str(val)
+from report_common import grouped_ranges, safe_str
+
+# Invoice-level columns shown only on the first row of each invoice's group.
+GROUP_ONLY_COLS = {
+    "file", "document_type", "invoice_date", "invoice_number",
+    "credit_number", "invoice_amount", "detail",
+}
+# Multi-line text columns rendered with <br> line breaks.
+MULTILINE_COLS = {"detail", "line_description"}
+
+
+def _multiline_html(val) -> str:
+    text = safe_str(val).replace("\r\n", "\n").replace("\r", "\n")
+    return escape(text).replace("\n", "<br>")
+
 
 def generate_dashboard_html(df: pd.DataFrame, output_path, make_html_link):
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    html_df = df.copy().reset_index(drop=True)
-
-    if "file" in html_df.columns:
-        html_df["file"] = html_df["file"].apply(lambda x: make_html_link(x) if x else "")
-
-    for col in ["detail", "line_description"]:
-        if col in html_df.columns:
-            html_df[col] = html_df[col].apply(
-                lambda x: escape(_safe_str(x)).replace("\r\n", "\n").replace("\r", "\n").replace("\n", "<br>")
-            )
-
+    html_df = df.reset_index(drop=True)
     columns = list(html_df.columns)
     thead_top = "".join(f"<th>{escape(col)}</th>" for col in columns)
 
     filter_cells = []
     for col in columns:
         col_lower = col.lower()
-        # REMOVED: "layout" search target key
         if col_lower in {"document_type", "category", "in_scope"}:
             filter_cells.append(f'<th><select class="col-filter" data-col="{escape(col)}"><option value="">All</option></select></th>')
         elif col_lower == "invoice_date":
@@ -34,42 +33,25 @@ def generate_dashboard_html(df: pd.DataFrame, output_path, make_html_link):
         else:
             filter_cells.append(f'<th><input type="text" class="col-filter" data-col="{escape(col)}" placeholder="Filter {escape(col)}"></th>')
 
-    ranges = _grouped_ranges(html_df)
+    def render_cell(col, val) -> str:
+        if col == "file":
+            text = safe_str(val)
+            return make_html_link(text) if text else ""
+        if col in MULTILINE_COLS:
+            return _multiline_html(val)
+        return escape(safe_str(val))
 
+    records = html_df.to_dict("records")
     body_rows = []
-
-    for start_idx, end_idx in ranges:
+    for start_idx, end_idx in grouped_ranges(html_df):
         for i in range(start_idx, end_idx + 1):
-            row_data = html_df.loc[i]
-            tds = []
-
-            for col in columns:
-                val = row_data.get(col, "")
-                rendered = _safe_str(val)
-
-                if (
-                    i > start_idx
-                    and col in {
-                        "file",
-                        "document_type",
-                        "invoice_date",
-                        "invoice_number",
-                        "credit_number",
-                        "invoice_amount",
-                        "detail",
-                    }
-                ):
-                    rendered = ""
-
-                cell_content = (
-                    rendered
-                    if col == "file" or "<br>" in rendered
-                    else escape(rendered)
-                )
-
-                tds.append(f"<td>{cell_content}</td>")
-
-            body_rows.append("<tr>" + "".join(tds) + "</tr>")
+            row = records[i]
+            tds = "".join(
+                "<td></td>" if i > start_idx and col in GROUP_ONLY_COLS
+                else f"<td>{render_cell(col, row.get(col))}</td>"
+                for col in columns
+            )
+            body_rows.append(f"<tr>{tds}</tr>")
 
     table_html = f"""
 <table id="invoiceTable" class="display cell-border compact stripe order-column" style="width:100%">
@@ -113,7 +95,7 @@ a {{ color: #1155cc; text-decoration: underline; }}
 <script>
 $(document).ready(function() {{
     const table = $('#invoiceTable').DataTable({{
-        orderCellsTop: true, fHeader: true, pageLength: 100, order: [], autoWidth: false
+        orderCellsTop: true, fixedHeader: true, pageLength: 100, order: [], autoWidth: false
     }});
     $('#invoiceTable thead tr:eq(1) th').each(function(index) {{
         const headerCell = $(this), input = headerCell.find('input'), select = headerCell.find('select');

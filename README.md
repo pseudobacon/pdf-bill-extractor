@@ -95,7 +95,13 @@ python check_merge.py     # diagnose rows lost/changed between report versions
 
 Inputs come from `Input/` (or the year folders for `classifypdfs.py`); outputs
 go to `Output/` — Excel reports, an HTML dashboard, exceptions report, and
-re-filed PDFs.
+re-filed PDFs. `Output/` is cleared at the start of each run, except
+`invoice_extraction_old.xlsx` and `invoice_extraction_merged.xlsx`, which hold
+manual review work used by `merge_reports.py`.
+
+Parallelism: both `extractpdfs.py` and `classifypdfs.py` use one worker
+process per CPU core (minus one, max 8). Set `EXTRACT_WORKERS=N` to override,
+e.g. on a machine short on RAM.
 
 Note: the HTML dashboard loads jQuery/DataTables from a CDN, so opening it
 requires internet access.
@@ -111,6 +117,7 @@ requires internet access.
 | `excel_report.py` | Shared Excel writer (merges, widths, heights) |
 | `html_report.py` | Interactive HTML dashboard generator |
 | `exceptions_report.py` | HTML exceptions report (dups, errors, mismatches) |
+| `pdf_text.py` | Shared text extraction (pdfplumber text layer + Tesseract OCR) |
 | `report_common.py` | Shared helpers for grouping / mismatch detection |
 | `ocr_deps.py` | Tesseract/Poppler detection + friendly error messages |
 | `setup_check.py` | Environment diagnostic (`python setup_check.py`) |
