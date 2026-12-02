@@ -8,6 +8,21 @@ Input/
 # ---------------------------------------------------------------------------
 Output/
 
+# Safety net for generated reports written outside Output/ — classifypdfs.py
+# drops invoice_diagnostic.csv and invoice_layout_summary.csv in the repo root.
+*.xls
+*.xlsx
+*.htm
+*.html
+*.csv
+
+# Safety net for hand-made OCR text dumps (the pipeline writes its own dumps
+# to _debug/, below; requirements*.txt must stay tracked, so *.txt is not an
+# option). Patterns cover the names those dumps actually get.
+*_ocr.txt
+ocr_dump*.txt
+debug_dump*.txt
+
 # Safety net — no PDFs anywhere in the repo
 *.pdf
 *.PDF
