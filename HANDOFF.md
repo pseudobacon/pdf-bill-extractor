@@ -25,6 +25,15 @@ One snapshot only; replace it at the end of a substantial session.
   `Output/invoice_extraction_old.xlsx` onto a fresh extraction, producing
   `invoice_extraction_merged.xlsx`. `extractpdfs.py` keeps both files when it
   clears `Output/`.
+- **Robustness:** `clear_stale_debug_artifacts()` prunes `_debug/*.txt` dumps
+  whose input PDF no longer exists (matched via `debug_artifact_name()`, the
+  same rule `debug_dump` writes with); non-.txt files and subdirectories are
+  left alone. A master copy failure (kept/flat/not-Morello/duplicate) no
+  longer aborts the run: the row keeps the original input path in `file` and
+  the failure is listed in the exceptions report.
+- **Tests:** `tests/` (pytest, hermetic, no OCR binaries needed):
+  regression tests for the two behaviours above plus an end-to-end `main()`
+  run with extraction stubbed. `pip install -r requirements-dev.txt`.
 - **Supported Python:** 3.10+ (all files parse on 3.10).
 
 ## Run
@@ -34,51 +43,37 @@ pip install -r requirements.txt
 python setup_check.py       # verifies packages + Tesseract/Poppler
 python extractpdfs.py
 python merge_reports.py     # needs Output/invoice_extraction_old.xlsx
+python -m pytest tests/     # regression tests (needs requirements-dev.txt)
 ```
 
-## Last session (2026-11-30): review for bugs and performance
+## Last session (2026-12-02): robustness fixes + regression tests
 
 Fixed:
-- On Python 3.10/3.11, `extractpdfs.py` failed with a SyntaxError
-  (backslash in an f-string).
-- `POPPLER_PATH` was ignored (`ocr_deps.py` imported a pdf2image module that
-  doesn't exist).
-- The Excel writer crashed when every invoice had exactly one line item.
-- The reconciliation counted filename duplicates twice, which caused a false
-  "PDFs unaccounted for" warning.
-- Invoices whose lines were all £0.00 were sent to Failed.
-- Which duplicate was kept depended on which worker finished first.
-- In the HTML report, text was escaped twice and the DataTables option was
-  misspelled (`fHeader` instead of `fixedHeader`).
-- `merge_reports.py` crashed on its own output. Merged cells now fill within
-  each invoice, overlapping merges are skipped, a comment on a merged cell
-  goes to the top cell, new rows keep their automatic `in_scope`, and the
-  script no longer fails when the `Manual complete` column is missing.
-- Re-running wiped the `_old` and `_merged` workbooks.
+- Stale `_debug/` dumps: `clear_stale_debug_artifacts()` now runs after the
+  Output/ cleanup and removes `.txt` artifacts whose input PDF is gone.
+- Master-copy failures (disk full, permissions) no longer abort `main()`
+  before the reports are written. The invoice keeps its row with the
+  original input path in `file`, and the failure (with the exception repr)
+  is added to the Errors section of the exceptions report.
 
-Performance:
-- Tesseract is single-threaded in each worker, and pages are rendered to
-  grayscale temp files and OCR'd one at a time.
-- `classifypdfs.py` now runs in parallel.
-- Report grouping is vectorised, and the regexes in the busiest loops are
-  precompiled.
+Added:
+- `tests/` with pytest: stale-cleanup unit tests and an end-to-end `main()`
+  test (extraction stubbed, in-process executor) covering report output and
+  the copy-failure path. `requirements-dev.txt` for the test deps.
+- `.pi/` (agent session state) to `.gitignore`.
 
-Verified: original and new code were run side by side on generated
-text-layer PDFs. Excel, HTML, debug dumps and the classifier CSVs are the same
-except where a fix was meant to change them. The merge was tested with a
-manual `Y`, an `in_scope` override and a cell comment.
+Verified: 6/6 tests pass; real text-layer PDF run through
+`extract_text_pdf` + `parse_lines` as a smoke test; pyflakes reports nothing
+new; all files parse under the Python 3.10 feature gate.
 
 ## Pending
 
 1. **The OCR path hasn't been run since the rewrite.** Poppler wasn't
    installed on the dev machine. Run one scanned PDF through
    `extractpdfs.py` and compare its `_debug/*.txt` with a previous run.
-2. There are no automated tests. The side-by-side comparison script was
-   temporary; turning it into a `tests/` golden-output check would be cheap.
-3. `_debug/` is never cleared, so stale dumps from deleted inputs build up.
-4. In `main()`, copying kept, flat or not-Morello PDFs isn't wrapped in
-   `try`, so a single copy failure stops the run before the reports are
-   written.
-5. The remaining regexes in `extractpdfs.py` are compiled through `re`'s
+2. There is no golden-output test. The 2026-11-30 side-by-side comparison
+   script was temporary; the focused regression tests in `tests/` (2026-12-02)
+   cover the recent fixes but not a full golden diff of report output.
+3. The remaining regexes in `extractpdfs.py` are compiled through `re`'s
    cache rather than ahead of time. This doesn't matter much because OCR
    takes far longer.

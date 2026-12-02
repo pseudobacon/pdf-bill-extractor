@@ -75,3 +75,35 @@
 **Not verified**
 - The OCR path hasn't run since the rewrite, because Poppler isn't installed
   on the dev machine. This is the first item in `HANDOFF.md` §Pending.
+
+## 2026-12-02 — Robustness fixes and regression tests
+
+**Done**
+- `452cd39`: stale `_debug/` cleanup. `clear_stale_debug_artifacts()` runs
+  after the Output/ cleanup and removes `.txt` dumps whose input PDF no
+  longer exists. Live names come from `debug_artifact_name()`, the same rule
+  `debug_dump` uses to name its files, so the two can't drift apart. Non-.txt
+  files and subdirectories are left untouched.
+- `781302c`: master-copy exception safety. Kept, flat, not-Morello and
+  duplicate-master copies went through `copy_master()`, in the same style as
+  the already-wrapped discarded/failed copies. A failure (disk full,
+  permissions) logs an actionable ERROR with the exception repr, keeps the
+  invoice row with the original input path in `file`, and adds the failure to
+  the Errors section of the exceptions report, so the run always reaches the
+  report writers.
+- `ad32427`: `tests/` (pytest) with regression tests for both fixes plus an
+  end-to-end `extractpdfs.main()` test (extraction stubbed, in-process
+  executor; hermetic — no network, no OCR binaries). `requirements-dev.txt`
+  and a README Tests section.
+- `5362388`: ignore `.pi/` agent session state.
+
+**Checks**
+- 6/6 tests pass.
+- Smoke: a hand-built text-layer PDF through the real `extract_text_pdf` +
+  `parse_lines` path (number, date, amount all parsed).
+- pyflakes: nothing new (one pre-existing f-string note in the
+  reconciliation print remains).
+- All files parse under the Python 3.10 feature gate.
+
+**Not verified**
+- OCR path still blocked on Poppler (unchanged, still §Pending 1).
