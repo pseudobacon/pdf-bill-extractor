@@ -34,7 +34,9 @@ One snapshot only; replace it at the end of a substantial session.
 - **Tests:** `tests/` (pytest): hermetic default suite — stale-cleanup
   regression tests, an end-to-end `main()` run with extraction stubbed, a
   master-copy failure test, a fallback-description cleanup check
-  (`tests/test_line_description_cleanup.py`), and golden-output checks against
+  (`tests/test_line_description_cleanup.py`), merge compatibility for workbooks
+  annotated before that cleanup (`tests/test_merge_reports_legacy_match.py`),
+  and golden-output checks against
   `tests/golden/*.json` (single-line, multi-line, and an OCR baseline;
   re-baseline everything with `python tests/update_golden.py`).
   `tests/test_ocr_path.py` covers the OCR branch and skips automatically when
@@ -102,8 +104,8 @@ real invoice, report or `_debug` dump is committed.
 - **Scan → OCR confirmed:** `CHOSEN_SOURCE: ocr` (the PDF has no text layer,
   one 1654×2338 JPEG at 200 dpi). Fields: number, date, amount all extracted;
   6 line items found, 1 report row (the other 5 are £0.00 lines, which the
-  pipeline has always excluded from rows); totals reconcile
-  (372.24 + 74.45 = 446.69 = invoice amount); filed `Output/2016/`.
+  pipeline has always excluded from rows); totals reconcile (line sum + VAT =
+  invoice amount, to the penny); filed `Output/2016/`.
   `POPPLER_PATH` re-verified on this scan against a poppler dir not on `PATH`:
   identical `_debug` dump.
 - **Text-layer control confirmed:** extraction went through the text layer, not
@@ -157,8 +159,9 @@ the no-guessing policy, with the multi-line baseline as the tripwire.
 
 **Fallback descriptions no longer repeat the line's own amount.**
 `_TRAILING_AMOUNT_RE` consumes only the trailing figure, so a line carrying the
-same figure twice (`Hire Contract £372.24 £372.24` on the real scan) put the
-first copy in `line_description` beside an identical `line_amount`.
+same figure twice (a contract line on the real scan read `Hire Contract
+<amount> <amount>`) put the first copy in `line_description` beside an
+identical `line_amount`.
 `_strip_duplicate_currency()` now drops a trailing `£`/`$`/`€` figure **only when
 it equals that item's `line_amount`**, in the fallback branch only, and only
 after `is_valid_charge()` has judged the original text, so no item is dropped.
@@ -174,13 +177,44 @@ so nothing was re-baselined.
 
 ⚠️ **Known consequence:** `merge_reports.py` keys line-level identity on
 `line_description` (`preferred_line_cols`), so merging a workbook annotated
-*before* this change will not match the affected rows — their manual
-`category`/`comments` come back blank (`in_scope` falls back to the automatic
-value) and need re-entering once. `check_merge.py` excludes `line_description`
-and is unaffected.
+*before* this change does not match the affected rows on the primary join.
+Handled — see “merge compatibility for legacy descriptions” below.
 
 New tests: `tests/test_line_description_cleanup.py` (8 parsing cases + 2
 pipeline checks). Suite 33/33.
+
+### Same day: merge compatibility for legacy descriptions
+
+The cleanup above changed `line_description`, which `merge_reports.py` includes
+in its line-level match key — so an annotated workbook saved *before* the
+cleanup lost, silently, all four things that hang off that join: `Manual
+complete`, `Comment`, a hand-set `in_scope`, and cell comments (measured: `Old
+Manual=Y 2 → Merged Manual=Y 1`, comments carried across 0).
+
+`recover_legacy_description_matches()` runs after the primary join, which is
+unchanged, and only over rows it left unmatched against old rows the join did
+not consume. A pair is made when every key field except `line_description`
+agrees and `legacy_description()` — a local mirror of
+`extractpdfs._strip_duplicate_currency`, kept in step by a test rather than an
+import, so the merge script keeps not needing PyMuPDF/pdfplumber — reduces both
+descriptions to the same text. **Strict unique pairing:** a group with more than
+one candidate on either side is reported, never aligned by row order, because a
+guess would move a hand-written note onto the wrong line. Ambiguity is a
+warning plus `debug_missing_manual_rows.xlsx`, never a silent overwrite.
+
+- Also fixed the `Lost Manual=Y rows` diagnostic, which compared match-key
+  strings and so counted rescued rows as lost; it now identifies rows by
+  `_old_row`.
+- Unrelated pre-existing gap, left alone deliberately: `category` is not in
+  `MANUAL_COLS`, so hand-edited categories are never carried by
+  `merge_reports.py` — matched rows included. Out of scope here.
+- New `tests/test_merge_reports_legacy_match.py` (15 tests; `merge_reports.py`
+  had no coverage at all): legacy→current match keeps annotations and cell
+  comments, identical legacy twins are refused with a warning, a description
+  that changed for another reason is not matched, report columns/amounts
+  unchanged, and the two description normalisers cannot drift.
+- Suite 48/48 with and without the OCR binaries; pyflakes nothing new; all
+  tracked files parse under the 3.10 gate.
 
 ## Pending
 

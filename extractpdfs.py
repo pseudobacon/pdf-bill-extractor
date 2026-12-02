@@ -534,8 +534,8 @@ _SPLIT_ANCHOR_RE = re.compile("|".join([
 def _strip_duplicate_currency(desc: str, amt: str) -> str:
     """Drop a trailing currency figure that only repeats the line's own amount.
 
-    A fallback line can carry the same figure twice -- "Hire Contract £372.24
-    £372.24" -- and ``_TRAILING_AMOUNT_RE`` takes only the last one, leaving the
+    A fallback line can carry the same figure twice -- "Hire Contract £120.00
+    £120.00" -- and ``_TRAILING_AMOUNT_RE`` takes only the last one, leaving the
     other inside the description as a copy of the amount printed beside it.
     Exactly that duplicate goes; rates ("... at £60.00"), quantities, references
     and any figure unequal to ``amt`` are part of the description and stay.

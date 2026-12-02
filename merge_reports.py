@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 
+import re
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="openpyxl")
 
@@ -235,6 +236,110 @@ def is_manual_y(df, col="Manual complete"):
     return df[col].fillna("").astype(str).str.strip().str.upper().eq("Y")
 
 
+LEGACY_TRAILING_CURRENCY_RE = re.compile(r"[£$€]\s*[\d,]+\.\d{2}\s*$")
+
+
+def legacy_description(value, line_amount):
+    """`description` as workbooks annotated before the fallback cleanup wrote it.
+
+    extractpdfs used to leave a duplicated trailing currency figure in a
+    fallback line item's description -- "Hire Contract £120.00" beside a
+    `line_amount` of 120.00 -- and older annotated workbooks still carry it.
+    This mirrors ``extractpdfs._strip_duplicate_currency`` (a test pins the two
+    together so they cannot drift) so a legacy description and its current twin
+    compare equal. Figures that are not the line's own amount -- rates,
+    quantities -- are part of the text and stay.
+
+    Used for matching only; stored descriptions are never rewritten.
+    """
+    if pd.isna(value):
+        return ""
+    text = str(value).strip()
+    match = LEGACY_TRAILING_CURRENCY_RE.search(text)
+    if not match:
+        return text
+    figure = re.sub(r"[£$€,\s]", "", match.group(0))
+    try:
+        if float(figure) != float(str(line_amount).replace(",", "").strip()):
+            return text
+    except (TypeError, ValueError):
+        return text
+    return text[:match.start()].rstrip() or text
+
+
+def recover_legacy_description_matches(old_df, merged_df, manual_cols):
+    """Rescue annotations the primary join dropped over a changed description.
+
+    ``_match_key`` includes `line_description`, so a row whose description lost
+    only the duplicated currency figure arrives unmatched and quietly loses its
+    `Manual complete`, `Comment`, hand-set `in_scope` and cell comments. Each
+    unmatched fresh row is paired with the *single* old row that agrees on every
+    key field except the description, and whose description is the same once
+    both sides pass through legacy_description().
+
+    Strict about ambiguity: a group with more than one candidate on either side
+    is left untouched rather than aligned by row order, because a guess would
+    move a hand-written note onto the wrong line. Rows the primary join already
+    matched are never touched, and nothing but the manual columns transfers.
+
+    Returns (merged_df, repairs, ambiguous_groups).
+    """
+    if "line_description" not in old_df.columns or "line_description" not in merged_df.columns:
+        return merged_df, 0, 0
+
+    stable_cols = [
+        c for c in [
+            "document_type", "invoice_date", "invoice_number", "invoice_amount",
+            "line_amount", "vat_amount", "line_total",
+        ]
+        if c in old_df.columns and c in merged_df.columns
+    ]
+    if not stable_cols:
+        return merged_df, 0, 0
+
+    def match_key(row):
+        stable = "|".join(normalize(row.get(col)) for col in stable_cols)
+        return stable + "|" + normalize(legacy_description(
+            row.get("line_description"), row.get("line_amount")))
+
+    claimed = {
+        (key, occ) for key, occ in zip(
+            merged_df.loc[merged_df["_old_row"].notna(), "_match_key"],
+            merged_df.loc[merged_df["_old_row"].notna(), "_match_occurrence"],
+        )
+    }
+    old_free = old_df[[
+        (key, occ) not in claimed
+        for key, occ in zip(old_df["_match_key"], old_df["_match_occurrence"])
+    ]]
+    fresh_free = merged_df[merged_df["_old_row"].isna()]
+    if old_free.empty or fresh_free.empty:
+        return merged_df, 0, 0
+
+    old_keys = old_free.apply(match_key, axis=1)
+    fresh_keys = fresh_free.apply(match_key, axis=1)
+    old_counts, fresh_counts = old_keys.value_counts(), fresh_keys.value_counts()
+
+    shared = set(old_counts.index) & set(fresh_counts.index)
+    confident = {k for k in shared if old_counts[k] == 1 and fresh_counts[k] == 1}
+    ambiguous = len(shared - confident)
+
+    if not confident:
+        return merged_df, 0, ambiguous
+
+    lookup = old_free.assign(_legacy_key=old_keys).set_index("_legacy_key")
+    rescued = merged_df.copy()
+    repairs = 0
+    for pos, key in fresh_keys[fresh_keys.isin(confident)].items():
+        old_row = lookup.loc[key]
+        rescued.loc[pos, "_old_row"] = old_row["_old_row"]
+        for col in manual_cols:
+            if col in old_row.index:
+                rescued.loc[pos, col] = old_row[col]
+        repairs += 1
+    return rescued, repairs, ambiguous
+
+
 def main():
 
     if not OLD_REPORT_PATH.exists():
@@ -409,6 +514,27 @@ def main():
         validate="m:1",
     )
 
+    #
+    # Workbooks annotated before the fallback-description cleanup carry a
+    # line_description the current parser no longer produces, so the join above
+    # misses those rows and their manual columns and comments would be dropped.
+    #
+    merged_df, legacy_repairs, legacy_ambiguous = recover_legacy_description_matches(
+        old_df,
+        merged_df,
+        manual_cols,
+    )
+
+    if legacy_repairs:
+        print(f"Recovered annotations from {legacy_repairs} legacy description row(s)")
+
+    if legacy_ambiguous:
+        print(
+            f"WARNING: {legacy_ambiguous} legacy line(s) had more than one candidate match "
+            "and were left unmatched rather than guessed -- resolve those annotations "
+            "by hand (see debug_missing_manual_rows.xlsx)"
+        )
+
     # in_scope is set automatically by the extractor and can be overridden by
     # hand. Rows with no match in the old workbook (new invoices) have no
     # manual value, so keep the fresh automatic one instead of blanking it.
@@ -464,18 +590,17 @@ def main():
     #
     old_manual = old_df[is_manual_y(old_df)].copy()
 
+    # Identify a transferred annotation by the old row it came from rather than
+    # by key: a row rescued from a legacy description keeps the fresh key but
+    # carries the old row's annotations, and must not be counted as lost.
     old_manual["_debug_key"] = (
-        old_manual["_match_key"]
-        + "|"
-        + old_manual["_match_occurrence"].astype(str)
+        old_manual["_old_row"].astype("int64").astype(str)
     )
 
     merged_manual = merged_df[is_manual_y(merged_df)].copy()
 
     merged_manual_keys = set(
-        merged_manual["_match_key"]
-        + "|"
-        + merged_manual["_match_occurrence"].astype(str)
+        merged_manual["_old_row"].dropna().astype("int64").astype(str)
     )
 
     missing_manual = old_manual[
@@ -511,6 +636,13 @@ def main():
             missing_manual[cols]
             .head(20)
             .to_string()
+        )
+
+        print(
+            "\nThese annotations did not transfer. Where the old line_description "
+            "differs from the new one only by a repeated amount, that workbook predates "
+            "the fallback-description cleanup and the row was not matched confidently; "
+            "re-enter them by hand."
         )
 
     #

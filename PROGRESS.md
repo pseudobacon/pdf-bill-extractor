@@ -170,8 +170,8 @@ each with its own `Input/`, `Output/` and `_debug/`; nothing real is committed.
   against a poppler bin dir not on `PATH`: identical `_debug` dump.
 - Scan fields: number, date and amount extracted; detail block and 6 line
   items found; 1 report row (the other 5 lines are £0.00, excluded from rows
-  as they always were); totals reconcile 372.24 + 74.45 = 446.69 = invoice
-  amount; filed `Output/2016/`; no false Missing Data / Mismatch flags.
+  as they always were); totals reconcile to the penny (line sum + VAT = invoice
+  amount); filed `Output/2016/`; no false Missing Data / Mismatch flags.
 - Scan `_debug` vs `64dc6eb`: PARSED SUMMARY, DETAIL, LINE ITEMS and TOTAL
   CHECK **identical**; raw OCR text and `LINES_REF` differ slightly (98 → 94
   lines) because the rewrite renders grayscale and passes `--oem 3 --psm 6`
@@ -213,8 +213,9 @@ golden baseline stays the tripwire.
 
 **Presentation-only fix (measured first, then approved).** The fallback branch
 could leave a currency figure inside a description when a line carried the same
-figure twice: the real scan's `Hire Contract £372.24 £372.24` produced
-`Hire Contract £372.24 …` beside a `line_amount` of 372.24. New
+figure twice: on the real scan a line reading `Hire Contract <amount>
+<amount>` produced a description starting `Hire Contract <amount> …` beside a
+`line_amount` of the same figure. New
 `_strip_duplicate_currency()` removes a trailing `£`/`$`/`€` figure only when it
 equals that item's own `line_amount`, from the fallback branch only, applied
 after `is_valid_charge()` so that no item can ever be dropped. Rates, unit
@@ -234,3 +235,39 @@ totals, statuses and filing are untouched.
 
 **Committed only:** the parser change, one new test file, docs. No invoice PDFs,
 `_debug` dumps, reports or extracted real values.
+
+## 2026-12-02 (final) — Legacy annotated workbooks survive the description cleanup
+
+The cleanup above changed `line_description`, and `merge_reports.py` uses
+`line_description` in its line-level match key (`preferred_line_cols`). Measured
+first: merging a workbook annotated before the cleanup lost everything hanging
+off that join for the affected row — `Manual complete`, `Comment`, a hand-set
+`in_scope` and the cell comment (`Old Manual=Y 2 → Merged Manual=Y 1`, comments
+carried across 0) — while unaffected rows transferred normally.
+
+**Chosen fix (strict, after review):** the primary join is untouched. A second
+pass (`recover_legacy_description_matches()`) looks only at rows the primary
+join left unmatched, pairs each with the old row that agrees on every key field
+except the description once `legacy_description()` reduces both — i.e. the only
+difference may be the cleanup artefact — and refuses to pair at all when a group
+has more than one candidate on either side. Row order is never used to guess;
+ambiguity is a printed warning plus `debug_missing_manual_rows.xlsx`.
+
+- `legacy_description()` mirrors `extractpdfs._strip_duplicate_currency` rather
+  than importing it, so `merge_reports.py` still needs only pandas/openpyxl;
+  a parametrised test pins the two together against drift.
+- Rescued rows carry their old `_old_row`, so cell comments transfer too.
+- `Lost Manual=Y rows` counted match-key strings and would have reported
+  rescued rows as lost; it now identifies rows by `_old_row`.
+- Left alone deliberately: `category` is not in `MANUAL_COLS`, so hand-edited
+  categories are never carried across by `merge_reports.py` even when a row
+  matches. Pre-existing, and a different decision from this one.
+- New `tests/test_merge_reports_legacy_match.py` — `merge_reports.py` had no
+  tests at all. 15 tests: legacy↔current match (values + cell comments),
+  identical legacy twins refused with a warning rather than guessed, a row that
+  changed for another reason left unmatched and reported, report columns and
+  amounts unchanged, normalisers cannot drift. 48/48 suite with and without the
+  OCR binaries; pyflakes nothing new; all tracked files parse under the 3.10 gate.
+
+**Committed only:** `merge_reports.py`, one new test file, docs. No workbooks,
+invoice PDFs, `_debug` dumps or extracted real values.

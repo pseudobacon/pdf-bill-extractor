@@ -132,6 +132,16 @@ check, raw text). Check it first when a value looks wrong.
 4. If rows didn't carry over, run `python check_merge.py` and open
    `Output/merge_diagnostics.xlsx`.
 
+Rows are matched on invoice fields plus `line_description`, `line_amount`,
+`vat_amount` and `line_total`. A workbook reviewed **before** the fallback
+line-item description cleanup may say `Hire Contract £120.00` where a fresh
+report says `Hire Contract`; `merge_reports.py` recovers those annotations —
+including cell comments — and prints `Recovered annotations from N legacy
+description row(s)`. Rows it cannot match without guessing (for example two
+identical lines, or a description that changed for another reason) are left
+alone and listed in `Output/debug_missing_manual_rows.xlsx` with a warning, so
+nothing lands on the wrong line; re-enter those by hand.
+
 ### Performance
 
 Parallelism: both `extractpdfs.py` and `classifypdfs.py` use one worker
