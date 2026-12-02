@@ -1,0 +1,109 @@
+{
+  "columns": [
+    "file",
+    "document_type",
+    "invoice_date",
+    "invoice_number",
+    "credit_number",
+    "invoice_amount",
+    "detail",
+    "line_description",
+    "category",
+    "line_amount",
+    "vat_amount",
+    "line_total",
+    "in_scope"
+  ],
+  "dashboard_body_rows": 3,
+  "dashboard_headers": [
+    "file",
+    "document_type",
+    "invoice_date",
+    "invoice_number",
+    "credit_number",
+    "invoice_amount",
+    "detail",
+    "line_description",
+    "category",
+    "line_amount",
+    "vat_amount",
+    "line_total",
+    "in_scope",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"file\" placeholder=\"Filter file\">",
+    "<select class=\"col-filter\" data-col=\"document_type\"><option value=\"\">All</option></select>",
+    "<input type=\"text\" class=\"col-filter date-filter\" data-col=\"invoice_date\" placeholder=\"dd/mm/yy\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"invoice_number\" placeholder=\"Filter invoice_number\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"credit_number\" placeholder=\"Filter credit_number\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"invoice_amount\" placeholder=\"Filter invoice_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"detail\" placeholder=\"Filter detail\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_description\" placeholder=\"Filter line_description\">",
+    "<select class=\"col-filter\" data-col=\"category\"><option value=\"\">All</option></select>",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_amount\" placeholder=\"Filter line_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"vat_amount\" placeholder=\"Filter vat_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_total\" placeholder=\"Filter line_total\">",
+    "<select class=\"col-filter\" data-col=\"in_scope\"><option value=\"\">All</option></select>"
+  ],
+  "debug_artifacts": [
+    "multiline.txt"
+  ],
+  "exceptions_sections": {
+    "Duplicate Filenames": "none",
+    "Duplicate Invoice Numbers & Amounts": "none",
+    "Errors": "none",
+    "Mismatches": "1 row(s)",
+    "Missing Data": "none"
+  },
+  "output_files": [
+    "Individual Flats/2024/Unknown/multiline.pdf",
+    "extraction_exceptions.html",
+    "invoice_extraction.html",
+    "invoice_extraction.xlsx"
+  ],
+  "rows": [
+    {
+      "category": "Domestic",
+      "credit_number": "",
+      "detail": "Flat 12 Example House Time charge using Standard rate (Mon-Fri 08:00 - 17:00) 0.50 45.00 Planned Preventative Maintenance 2 hour 120.00 240.00 Boiler Service 1 12/03/2024 GBP 95.50 VAT 19.10 Mapress coupling 3/4 inch reduction with tee Annual Fee = \u00a30.00 Invoice No: ACME-2002 schedule of works",
+      "document_type": "invoice",
+      "file": "Individual Flats/2024/Unknown/multiline.pdf",
+      "in_scope": "",
+      "invoice_amount": "456.6",
+      "invoice_date": "03/03/24",
+      "invoice_number": "ACME-2002",
+      "line_amount": "45.0",
+      "line_description": "Time charge using Standard rate (Mon-Fri 08:00 - 17:00)",
+      "line_total": "54.0",
+      "vat_amount": "9.0"
+    },
+    {
+      "category": "Preventative",
+      "credit_number": "",
+      "detail": "",
+      "document_type": "",
+      "file": "",
+      "in_scope": "Y",
+      "invoice_amount": "",
+      "invoice_date": "",
+      "invoice_number": "",
+      "line_amount": "240.0",
+      "line_description": "Planned Preventative Maintenance 2 hour 120.00",
+      "line_total": "288.0",
+      "vat_amount": "48.0"
+    },
+    {
+      "category": "Domestic",
+      "credit_number": "",
+      "detail": "",
+      "document_type": "",
+      "file": "",
+      "in_scope": "",
+      "invoice_amount": "",
+      "invoice_date": "",
+      "invoice_number": "",
+      "line_amount": "19.1",
+      "line_description": "Boiler Service Mapress coupling 3/4 inch reduction with tee",
+      "line_total": "22.92",
+      "vat_amount": "3.82"
+    }
+  ]
+}

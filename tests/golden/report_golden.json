@@ -43,6 +43,9 @@
     "<input type=\"text\" class=\"col-filter\" data-col=\"line_total\" placeholder=\"Filter line_total\">",
     "<select class=\"col-filter\" data-col=\"in_scope\"><option value=\"\">All</option></select>"
   ],
+  "debug_artifacts": [
+    "golden_text.txt"
+  ],
   "exceptions_sections": {
     "Duplicate Filenames": "none",
     "Duplicate Invoice Numbers & Amounts": "none",

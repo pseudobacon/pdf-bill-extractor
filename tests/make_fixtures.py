@@ -65,6 +65,60 @@ SCANNED_PDF_LINES = [
     "Please pay within 30 days.",
 ]
 
+# ---------------------------------------------------------------------------
+# Multi-line-item invoice: exercises several line-item patterns in one page.
+# Invented content. The stated totals are arithmetically coherent (ex VAT
+# 380.50 + VAT 76.10 = 456.60); what the parser extracts from each line is
+# whatever the current heuristics produce, and the golden baseline records
+# that. If a parsing change alters the rows, totals or statuses, the golden
+# check fails and the baseline must be reviewed and re-baselined.
+#
+# Covered by this fixture:
+#   - "Invoice Date: 3rd March 2024"   -> ordinal-date normalisation
+#   - bare "Description" header        -> detail-block anchor
+#   - "Flat 12 ..." in the detail      -> Domestic category, flat filing path
+#   - "Time charge ... ( ... ) 0.50"   -> time-charge line pattern
+#   - "... 2 hour 120.00 240.00"       -> qty / unit / amount / total pattern
+#   - "... 1 12/03/2024 GBP 95.50 VAT" -> dated-value line pattern
+#   - "Mapress coupling ..."           -> continuation line appended to the
+#                                         previous item
+#   - "Annual Fee = £0.00"             -> zero-fee item (dropped from rows)
+#   - "Invoice No: ... schedule ..."   -> continuation skip pattern
+#   - Total ex VAT / VAT / Total Inc. VAT -> amount priority selection
+# ---------------------------------------------------------------------------
+MULTILINE_INVOICE_NUMBER = "ACME-2002"
+MULTILINE_TOTAL_INCL_VAT = "456.60"
+
+MULTILINE_PDF_LINES = [
+    ("ACME PROPERTY MANAGEMENT LTD", 72, 750),
+    ("Unit 7, 12 Example Street, Metropolis", 72, 738),
+    ("INVOICE", 72, 720),
+    (f"Invoice Number: {MULTILINE_INVOICE_NUMBER}", 72, 702),
+    ("Invoice Date: 3rd March 2024", 72, 690),
+    ("Bill To: Example Client Ltd", 72, 678),
+    ("Description", 72, 660),
+    ("Flat 12 Example House", 72, 642),
+    ("Time charge using Standard rate (Mon-Fri 08:00 - 17:00) 0.50", 72, 624),
+    ("Planned Preventative Maintenance 2 hour", 72, 612),
+    ("Boiler Service 1 12/03/2024 GBP 95.50 VAT", 72, 600),
+    ("Mapress coupling 3/4 inch reduction with tee", 72, 588),
+    ("Annual Fee = £0.00", 72, 576),
+    (f"Invoice No: {MULTILINE_INVOICE_NUMBER} schedule of works", 72, 564),
+    ("Please remit payments", 72, 540),
+    ("Total ex VAT", 72, 522),
+    ("VAT 20%", 72, 510),
+    ("Total Inc. VAT", 72, 498),
+]
+MULTILINE_PDF_AMOUNTS = [
+    ("45.00", 400, 624),
+    ("120.00", 400, 612),
+    ("240.00", 470, 612),
+    ("19.10", 470, 600),
+    ("380.50", 400, 522),
+    ("76.10", 400, 510),
+    ("456.60", 400, 498),
+]
+
 _FONT_CANDIDATES = [
     # macOS
     "/System/Library/Fonts/Supplemental/Arial.ttf",
@@ -88,12 +142,15 @@ def _escape_pdf_text(text: str) -> str:
     return text.replace("\\", r"\\").replace("(", r"\(").replace(")", r"\)")
 
 
-def build_text_pdf(dest: Path) -> Path:
+def build_text_pdf(dest: Path, lines=None, amounts=None) -> Path:
     """Write a minimal one-page PDF with a text layer. Byte-deterministic."""
+    lines = TEXT_PDF_LINES if lines is None else lines
+    amounts = TEXT_PDF_AMOUNTS if amounts is None else amounts
     ops = []
-    for text, x, y in TEXT_PDF_LINES + TEXT_PDF_AMOUNTS:
+    for text, x, y in list(lines) + list(amounts):
         ops.append(f"BT /F1 10 Tf {x} {y} Td ({_escape_pdf_text(text)}) Tj ET")
-    content = "\n".join(ops).encode("ascii")
+    # latin-1 so a £ in the content stream round-trips through pdfplumber.
+    content = "\n".join(ops).encode("latin-1")
 
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",

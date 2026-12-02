@@ -4,11 +4,23 @@ Tests must never touch the real Input/, Output/ or _debug/ directories, so
 every Config path is monkeypatched to live under pytest's tmp_path.
 """
 
+import re
 from pathlib import Path
 
 import pytest
 
 import extractpdfs
+
+# Tesseract misreads glyphs differently between versions and fonts; normalise
+# the usual confusables before comparing OCR-derived text, so tests track
+# behaviour changes rather than one font's quirks.
+_OCR_CONFUSABLES = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1",
+                                  "i": "1", "S": "5", "s": "5", "B": "8", "|": "1"})
+
+
+def ocr_normalise(text) -> str:
+    """Collapse OCR-derived text to alphanumerics with glyph swaps unified."""
+    return re.sub(r"[^A-Z0-9]", "", str(text).upper().translate(_OCR_CONFUSABLES))
 
 
 def _sandbox_paths(base: Path) -> dict:
