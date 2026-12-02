@@ -15,7 +15,6 @@ binary fixture is checked in.
 """
 
 import re
-from pathlib import Path
 import shutil
 
 import pandas as pd

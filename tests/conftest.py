@@ -4,6 +4,8 @@ Tests must never touch the real Input/, Output/ or _debug/ directories, so
 every Config path is monkeypatched to live under pytest's tmp_path.
 """
 
+from pathlib import Path
+
 import pytest
 
 import extractpdfs
