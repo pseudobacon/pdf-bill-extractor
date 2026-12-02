@@ -33,7 +33,8 @@ One snapshot only; replace it at the end of a substantial session.
   the failure is listed in the exceptions report.
 - **Tests:** `tests/` (pytest): hermetic default suite — stale-cleanup
   regression tests, an end-to-end `main()` run with extraction stubbed, a
-  master-copy failure test, and golden-output checks against
+  master-copy failure test, a fallback-description cleanup check
+  (`tests/test_line_description_cleanup.py`), and golden-output checks against
   `tests/golden/*.json` (single-line, multi-line, and an OCR baseline;
   re-baseline everything with `python tests/update_golden.py`).
   `tests/test_ocr_path.py` covers the OCR branch and skips automatically when
@@ -144,14 +145,53 @@ Verified: 23/23 tests pass with the OCR binaries (7 of them OCR-dependent);
 changed row amount, a flipped status, a moved file destination and a dropped
 row; pyflakes reports nothing new; all files parse under the 3.10 gate.
 
+### Same day: dated-value diagnosis, then a presentation-only description cleanup
+
+**Dated-value (Pending 1) diagnosed against the real corpus.** Both real
+invoices were re-run in throwaway worktrees. **Neither contains the trigger:**
+0/23 detail lines on the scan and 0/12 on the control end in `<amt> WORD <amt>`,
+the scan has no numeric date in its detail block at all, and the control's one
+numeric date is prose (`… for a CMV on <N>/<N>/<N>`). Both reconcile and raise
+no flags, so the behaviour is synthetic-fixture-only — parser left alone, per
+the no-guessing policy, with the multi-line baseline as the tripwire.
+
+**Fallback descriptions no longer repeat the line's own amount.**
+`_TRAILING_AMOUNT_RE` consumes only the trailing figure, so a line carrying the
+same figure twice (`Hire Contract £372.24 £372.24` on the real scan) put the
+first copy in `line_description` beside an identical `line_amount`.
+`_strip_duplicate_currency()` now drops a trailing `£`/`$`/`€` figure **only when
+it equals that item's `line_amount`**, in the fallback branch only, and only
+after `is_valid_charge()` has judged the original text, so no item is dropped.
+Rates (`… at £60.00`), unit prices in zero-fee prose, quantities and
+symbol-less numbers all keep their text.
+
+Scope, measured in a pristine-vs-changed worktree pair (nothing committed):
+real scan — 1 of 6 item descriptions changed, exactly the artefact; item count,
+amount sequence, line/VAT/invoice totals and filed files identical. Real
+control — no change (its item comes from the qty/unit/total path). All three
+golden baselines unchanged (0 of 5 baseline rows duplicated their own amount),
+so nothing was re-baselined.
+
+⚠️ **Known consequence:** `merge_reports.py` keys line-level identity on
+`line_description` (`preferred_line_cols`), so merging a workbook annotated
+*before* this change will not match the affected rows — their manual
+`category`/`comments` come back blank (`in_scope` falls back to the automatic
+value) and need re-entering once. `check_merge.py` excludes `line_description`
+and is unaffected.
+
+New tests: `tests/test_line_description_cleanup.py` (8 parsing cases + 2
+pipeline checks). Suite 33/33.
+
 ## Pending
 
 1. **The dated-value line pattern takes the line's VAT figure as the line
    amount.** On the multi-line fixture, `Boiler Service 1 12/03/2024 GBP 95.50
    VAT 19.10` yields a line amount of 19.10 (not 95.50) and merges the
    following description line into it. Pre-existing behaviour — identical in
-   `64dc6eb` — now documented by the multi-line golden baseline. Worth a
-   deliberate decision (and a re-baseline) if per-line ex-VAT amounts matter.
+   `64dc6eb` — now documented by the multi-line golden baseline. **No real
+   invoice is known to hit it** (see the diagnosis above): change the parser
+   only for a real-world example or an explicit product decision, and re-baseline
+   when it does change.
 2. **Category / `in_scope` stay blank when no keyword rule matches** (e.g. the
    scan's `Hire Contract …` row). Heuristic coverage only grows with real
    examples; pre-existing.

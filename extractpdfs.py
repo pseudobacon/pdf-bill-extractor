@@ -277,6 +277,7 @@ _DATED_VALUE_LINE_RE = re.compile(
 _TRAILING_AMOUNT_RE = re.compile(
     r"(?<![\d.])-?\s*[£$€]?\s*(-?[\d,]+\.\d{2})(?:\s*(?:[A-Za-z]{1,3}\d?|\d+(?:\.\d+)?\s*%))?\s*$")
 _TRAILING_SEPARATORS_RE = re.compile(r"[\s=:\-]+$")
+_TRAILING_CURRENCY_AMOUNT_RE = re.compile(r"[£$€]\s*[\d,]+\.\d{2}\s*$")
 _ZERO_ANNUAL_FEE_RE = re.compile(r"Annual\s+Fee\s*=\s*[£$€]?\s*0\.00", re.I)
 _CONTINUATION_LINE_SKIP_RES = [re.compile(p, re.I) for p in [
     r"^(Invoice|Credit)\s+No",
@@ -530,6 +531,31 @@ _SPLIT_ANCHOR_RE = re.compile("|".join([
 ]))
 
 
+def _strip_duplicate_currency(desc: str, amt: str) -> str:
+    """Drop a trailing currency figure that only repeats the line's own amount.
+
+    A fallback line can carry the same figure twice -- "Hire Contract £372.24
+    £372.24" -- and ``_TRAILING_AMOUNT_RE`` takes only the last one, leaving the
+    other inside the description as a copy of the amount printed beside it.
+    Exactly that duplicate goes; rates ("... at £60.00"), quantities, references
+    and any figure unequal to ``amt`` are part of the description and stay.
+
+    Call this *after* ``is_valid_charge`` has judged the original description, so
+    shortening it can never drop an item and change the totals. Only the fallback
+    branch calls it, which is already gated on ``"=" not in line``.
+    """
+    match = _TRAILING_CURRENCY_AMOUNT_RE.search(desc)
+    if not match:
+        return desc
+    digits = lambda value: _CURRENCY_AND_SPACE_RE.sub("", value).replace(",", "")
+    try:
+        if float(digits(match.group(0))) != float(digits(amt)):
+            return desc
+    except ValueError:
+        return desc
+    return desc[:match.start()].rstrip() or desc
+
+
 def extract_line_items(detail_text: str):
     items, matched_time_charge_descs = [], set()
     lines = [line.strip() for line in (detail_text or "").splitlines() if line.strip()]
@@ -585,7 +611,7 @@ def extract_line_items(detail_text: str):
             desc = line[:fallback_match.start()].strip()
             desc = _TRAILING_SEPARATORS_RE.sub("", desc).strip()
             if is_valid_charge(desc, amt):
-                items.append({"line_description": desc, "line_amount": amt})
+                items.append({"line_description": _strip_duplicate_currency(desc, amt), "line_amount": amt})
                 matched = True
                 continue
 

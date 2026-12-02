@@ -153,7 +153,8 @@ python -m pytest tests/
 The default suite is hermetic (temp directories only, no network, no OCR
 binaries): regression tests for stale `_debug/` cleanup, an end-to-end run of
 `extractpdfs.main()` with extraction stubbed (reports are written; a failed
-master copy does not abort the run), and a golden-output check.
+master copy does not abort the run), a line-description cleanup check, and a
+golden-output check.
 
 ### OCR path test
 

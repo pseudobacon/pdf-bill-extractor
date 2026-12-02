@@ -199,3 +199,38 @@ each with its own `Input/`, `Output/` and `_debug/`; nothing real is committed.
 
 **Committed only:** test code, generated synthetic baselines (JSON), docs. No
 invoice PDFs, reports, `_debug` dumps or extracted real values.
+
+## 2026-12-02 (final) — Dated-value diagnosis, then a fallback description cleanup
+
+**Diagnosis, no parser change.** Re-ran both real invoices in throwaway
+worktrees to find out whether the dated-value defect — a `<desc> <qty> <date>
+<word> <amt> <word> <amt>` line taking the second, VAT, figure as the line
+amount — reaches real data. **It does not:** 0/23 detail lines on the scan and
+0/12 on the control carry the `<amt> WORD <amt>` tail, the scan has no numeric
+date in its detail block at all, and the control's single numeric date is prose.
+Both invoices reconcile and raise no flags. Parser left alone; the multi-line
+golden baseline stays the tripwire.
+
+**Presentation-only fix (measured first, then approved).** The fallback branch
+could leave a currency figure inside a description when a line carried the same
+figure twice: the real scan's `Hire Contract £372.24 £372.24` produced
+`Hire Contract £372.24 …` beside a `line_amount` of 372.24. New
+`_strip_duplicate_currency()` removes a trailing `£`/`$`/`€` figure only when it
+equals that item's own `line_amount`, from the fallback branch only, applied
+after `is_valid_charge()` so that no item can ever be dropped. Rates, unit
+prices, quantities and symbol-less numbers keep their text. Amounts, VAT,
+totals, statuses and filing are untouched.
+
+- Measured on the real invoices in a pristine-vs-changed worktree pair: 1 of 6
+  scan descriptions changed (the artefact itself), the control unchanged, item
+  counts, amount sequences, totals and filed files identical. All three golden
+  baselines unchanged — none re-baselined.
+- ⚠️ `merge_reports.py` matches line-level identity on `line_description`, so
+  manual annotations on affected rows of an already-annotated workbook need
+  re-entering once.
+- New `tests/test_line_description_cleanup.py` (8 parsing cases + 2 pipeline
+  checks). 33/33 tests pass; pyflakes nothing new; all files parse under the
+  Python 3.10 feature gate.
+
+**Committed only:** the parser change, one new test file, docs. No invoice PDFs,
+`_debug` dumps, reports or extracted real values.
