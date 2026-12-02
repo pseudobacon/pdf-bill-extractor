@@ -107,3 +107,48 @@
 
 **Not verified**
 - OCR path still blocked on Poppler (unchanged, still §Pending 1).
+
+## 2026-12-02 (later) — OCR validation, golden check, regex precompilation
+
+**Done**
+- `3cdbf2c`: **OCR path validated** — Poppler installed (`pdftoppm 26.11.0`),
+  and an image-only PDF (text layer empty, so the OCR branch is forced) run
+  through `extractpdfs.py`. `CHOSEN_SOURCE: ocr`; invoice number, date and
+  amount parsed; detail block and one line item extracted (125.00 + 25.00 VAT
+  = 150.00); PDF filed under `Output/<year>/`; Excel, dashboard and exceptions
+  reports written and containing the values. `POPPLER_PATH` verified against a
+  poppler bin directory that is not on `PATH`. Also fixed `ocr_deps.py`
+  reporting an I/O error instead of the Poppler version (`pdftoppm` answers
+  `-v`, not `--version`).
+- `974a833`: golden-output check (`tests/test_golden_report.py`) comparing a
+  normalized report view against `tests/golden/report_golden.json`, with
+  `tests/update_golden.py` to re-baseline (prints the diff first). `conftest`
+  grew `make_sandbox()` so the script and the fixture share one definition.
+- `8bb7659`: per-line regexes precompiled at module scope (29 patterns).
+  Five had been rebuilt by string concatenation per call, and
+  `extract_line_items` rebuilt a six-pattern skip list per line.
+- `0df4b55`: import fixes flagged by pyflakes.
+
+**Checks**
+- OCR `_debug` dump compared byte for byte with the pre-rewrite code
+  (`64dc6eb`) on the same fixture: **identical** — the rewrite did not change
+  OCR extraction. The old code still dies on the single-line-item Excel bug
+  the rewrite fixed, so it cannot produce a report for this fixture.
+- Regex precompilation checked two ways: pattern text and flags asserted
+  identical for all hoisted patterns; and a richer synthetic invoice
+  (time-charge line, qty/unit/amount/total line, dated-value line, zero annual
+  fee, continuation lines, ordinal date, credit number, Total ex VAT vs
+  Total Inc. VAT) produced identical columns, rows, filed-PDF layout and
+  `_debug` dump from the pre-change and post-change code.
+- 17/17 tests pass with Poppler + Tesseract installed (6 of them the OCR
+  path). With the binaries hidden: 11 passed, 6 skipped — still hermetic.
+- Golden check verified to fail with a unified diff plus the re-baseline
+  command when a field is changed.
+- pyflakes: nothing new. All files parse under the Python 3.10 feature gate.
+
+**Noted**
+- OCR collapses columns, so a scanned header reading `Description Amount` does
+  not anchor the detail block (the parser wants a bare `Description`) and no
+  line items are found — the invoice is still extracted and reported, flagged
+  as Missing Data + Amount Mismatch. Same in the pre-rewrite code, so not a
+  regression; it is a heuristic limit worth checking against a real scan.

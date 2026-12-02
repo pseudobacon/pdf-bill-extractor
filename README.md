@@ -150,10 +150,37 @@ pip install -r requirements-dev.txt   # runtime deps + pytest
 python -m pytest tests/
 ```
 
-The tests are hermetic (temp directories only, no network, no OCR binaries):
-regression tests for stale `_debug/` cleanup, plus an end-to-end run of
-`extractpdfs.main()` with extraction stubbed to verify reports are written
-and a failed master copy does not abort the run.
+The default suite is hermetic (temp directories only, no network, no OCR
+binaries): regression tests for stale `_debug/` cleanup, an end-to-end run of
+`extractpdfs.main()` with extraction stubbed (reports are written; a failed
+master copy does not abort the run), and a golden-output check.
+
+### OCR path test
+
+`tests/test_ocr_path.py` runs a generated image-only PDF through the real OCR
+branch (Poppler renders the pages, Tesseract reads them). It **skips
+automatically** when `pdftoppm` or `tesseract` is missing, so the suite stays
+green without them. To exercise OCR deliberately:
+
+```bash
+python setup_check.py                  # confirms Poppler + Tesseract
+python -m pytest tests/test_ocr_path.py -v
+```
+
+### Golden-output baseline
+
+`tests/test_golden_report.py` compares a normalized view of the reports
+(columns and rows, filed-PDF layout, dashboard structure, which exceptions
+sections are populated) against `tests/golden/report_golden.json`. A mismatch
+prints a unified diff and the name of the command to re-baseline:
+
+```bash
+python tests/update_golden.py   # prints the diff, then rewrites the baseline
+```
+
+Use it only when an output change is intentional, and review the diff before
+committing. The fixture is generated from `tests/make_fixtures.py` — no
+invoice PDFs or private data are checked in.
 
 ## Project layout
 
