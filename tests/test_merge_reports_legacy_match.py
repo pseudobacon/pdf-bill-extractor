@@ -1,7 +1,7 @@
 """Old annotated workbooks must survive the fallback-description cleanup.
 
 A workbook annotated before the cleanup carries line descriptions the current
-parser no longer produces ("Hire Contract £372.24" where the report now says
+parser no longer produces ("Hire Contract £120.00" where the report now says
 "Hire Contract"). `merge_reports.py` keys line identity on `line_description`,
 so those rows would arrive unmatched and silently lose their `Manual complete`,
 `Comment`, hand-set `in_scope` and cell comments.
