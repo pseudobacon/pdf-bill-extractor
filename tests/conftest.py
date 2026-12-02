@@ -9,13 +9,9 @@ import pytest
 import extractpdfs
 
 
-@pytest.fixture
-def sandbox(tmp_path, monkeypatch):
-    """A fake project root with an empty Input/ under a temp directory."""
-    base = tmp_path / "project"
-    (base / "Input" / "2021").mkdir(parents=True)
-
-    paths = {
+def _sandbox_paths(base: Path) -> dict:
+    """Config attribute -> sandbox location under `base`."""
+    return {
         "BASE_DIR": base,
         "INPUT_DIR": base / "Input",
         "OUTPUT_DIR": base / "Output",
@@ -28,7 +24,21 @@ def sandbox(tmp_path, monkeypatch):
         "OUTPUT_HTML": base / "Output" / "invoice_extraction.html",
         "EXCEPTIONS_HTML": base / "Output" / "extraction_exceptions.html",
     }
-    for name, value in paths.items():
+
+
+def make_sandbox(base: Path) -> None:
+    """Point extractpdfs.Config at `base` permanently (for standalone scripts)."""
+    for name, value in _sandbox_paths(base).items():
+        setattr(extractpdfs.Config, name, value)
+
+
+@pytest.fixture
+def sandbox(tmp_path, monkeypatch):
+    """A fake project root with an empty Input/ under a temp directory."""
+    base = tmp_path / "project"
+    (base / "Input" / "2021").mkdir(parents=True)
+
+    for name, value in _sandbox_paths(base).items():
         monkeypatch.setattr(extractpdfs.Config, name, value)
 
     # OCR binaries are not required: the pipeline under test uses the
