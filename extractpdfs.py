@@ -559,9 +559,18 @@ def has_any(patterns, text: str) -> bool:
 # 5. EXECUTION & REPORTING
 # =============================================================================
 
+def debug_artifact_name(pdf_path: Path) -> str:
+    """Stable _debug/ artifact stem for an input PDF.
+
+    Single source of truth shared by ``debug_dump`` (writes
+    ``<name>.txt``) and ``clear_stale_debug_artifacts`` (decides which
+    dumps still belong to a current input).
+    """
+    return pdf_path.stem.replace("/", "_").replace(chr(92), "_")
+
 def debug_dump(pdf_path, parsed, text_pdf="", text_ocr="", chosen_source=""):
     Config.DEBUG_DIR.mkdir(exist_ok=True)
-    out_file = Config.DEBUG_DIR / f"{pdf_path.stem.replace('/', '_').replace(chr(92), '_')}.txt"
+    out_file = Config.DEBUG_DIR / f"{debug_artifact_name(pdf_path)}.txt"
     with open(out_file, "w", encoding="utf-8") as f:
         f.write(f"FILE: {pdf_path}\nCHOSEN_SOURCE: {chosen_source}\n\n{'='*80}\nPARSED SUMMARY\n{'='*80}\n")
         for k in ['invoice_number', 'credit_number', 'invoice_date', 'invoice_amount']:
@@ -765,6 +774,32 @@ def clear_output_directory():
             except Exception as e:
                 print(f"Warning: Could not remove old artifact {item.name}: {e}")
 
+def clear_stale_debug_artifacts():
+    """Remove _debug/ dumps for inputs that no longer exist.
+
+    Artifacts are named from the input's file stem (see
+    ``debug_artifact_name``), so live identifiers are derived from the
+    PDFs currently in Input/ and any ``.txt`` without a matching input
+    is deleted. Non-.txt files and subdirectories in _debug/ are left
+    untouched, as are dumps for inputs that still exist.
+    """
+    if not Config.DEBUG_DIR.is_dir():
+        return
+    live_names = set()
+    if Config.INPUT_DIR.is_dir():
+        for pdf in Config.INPUT_DIR.rglob("*.[pP][dD][fF]"):
+            live_names.add(debug_artifact_name(pdf))
+    for artifact in sorted(Config.DEBUG_DIR.glob("*.txt")):
+        if not artifact.is_file():
+            continue
+        if artifact.stem in live_names:
+            continue
+        try:
+            artifact.unlink()
+            print(f"Removed stale debug artifact: {artifact.name}")
+        except Exception as e:
+            print(f"Warning: could not remove stale debug artifact {artifact.name}: {e}")
+
 def deduplicate_inputs(pdfs):
     """Keep one PDF per filename. The copy kept is the preferred one per
     duplicate_keep_priority (not a "Copy of", shallowest path, ...), not
@@ -837,6 +872,7 @@ def make_html_link(rel_to_output: str) -> str:
 def main():
     ensure_ocr_ready()
     clear_output_directory()
+    clear_stale_debug_artifacts()
     ensure_output_dirs()
 
     pdfs = sorted(Config.INPUT_DIR.rglob("*.[pP][dD][fF]"))
