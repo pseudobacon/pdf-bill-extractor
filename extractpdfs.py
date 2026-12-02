@@ -226,13 +226,84 @@ class RegexPatterns:
 
 
 # =============================================================================
+# 1b. PRECOMPILED HOT-PATH PATTERNS
+# =============================================================================
+# These run once per line of every invoice. They are compiled at import time;
+# several were previously rebuilt by concatenating pattern strings on every
+# call. Flags match the original calls exactly, so matching is unchanged.
+
+_ORDINAL_SUFFIX_RE = re.compile(r"(?<=\d)(st|nd|rd|th)\b")
+
+_INVOICE_STRICT_LABEL_RE = re.compile(RegexPatterns.INVOICE_STRICT_LABEL, re.I)
+_INVOICE_STRICT_SAME_LINE_RE = re.compile(
+    RegexPatterns.INVOICE_STRICT_LABEL + r"\s*[:.\-]?\s*(" + RegexPatterns.DOCNO_VALUE + r")", re.I)
+_INVOICE_FALLBACK_RES = [re.compile(p, re.I | re.M) for p in RegexPatterns.INVOICE_FALLBACKS]
+
+_CREDIT_STRICT_LABEL_RE = re.compile(RegexPatterns.CREDIT_STRICT_LABEL, re.I)
+_CREDIT_STRICT_SAME_LINE_RE = re.compile(
+    RegexPatterns.CREDIT_STRICT_LABEL + r"\s*[:.\-]?\s*(" + RegexPatterns.DOCNO_VALUE + r")", re.I)
+_CREDITED_INVOICE_RES = [re.compile(p, re.I | re.M) for p in RegexPatterns.CREDITED_INVOICE_PATTERNS]
+
+_DOCNO_WHOLE_LINE_RE = re.compile(r"^" + RegexPatterns.DOCNO_VALUE + r"$", re.I)
+_DOCNO_WORD_BOUNDARY_RE = re.compile(r"\b(" + RegexPatterns.DOCNO_VALUE + r")\b", re.I)
+
+_DATE_STRICT_LABEL_RE = re.compile(RegexPatterns.DATE_STRICT_LABEL, re.I)
+# The original DATE_VALUES calls passed no flags; the false labels used re.I.
+_DATE_VALUE_RES = [re.compile(p) for p in RegexPatterns.DATE_VALUES]
+_DATE_FALSE_LABEL_RES = [re.compile(p, re.I) for p in RegexPatterns.DATE_FALSE_LABELS]
+_DATE_ORDINAL_DOT_RE = re.compile(r"^(\d{1,2})\.\s+")
+
+_AMOUNT_PRIORITY_RES = [(label, re.compile(pat, re.I)) for label, pat in RegexPatterns.AMOUNT_PRIORITIES]
+_AMOUNT_REJECT_RES = [re.compile(p, re.I) for p in RegexPatterns.AMOUNT_REJECTS]
+_MONEY_VALUE_RE = re.compile(r"-?\s*[£$€]?\s*[\d,]+\.\d{2}")
+_CURRENCY_AND_SPACE_RE = re.compile(r"[£$€\s,]")
+
+_CREDIT_NOTE_HEADING_RE = re.compile(r"\bcredit\s+(note|memo)\b")
+_INVOICE_WORD_RE = re.compile(r"\binvoice\b")
+
+# pick_best_detail
+_FIELD_HEADER_ONLY_RE = re.compile(
+    r"^(qty|quantity|unit|unit price|price|value|vat rate|vat identifier|discount %|receipt date|measure)$", re.I)
+_DATE_ONLY_LINE_RE = re.compile(r"\d{2}/\d{2}/\d{2,4}")
+_LEADING_REF_CODE_RE = re.compile(r"^([A-Za-z0-9.-]+)\s{3,}")
+
+# extract_line_items
+_TIME_CHARGE_LINE_RE = re.compile(
+    r"^(Time charge(?: using .*?)?\s*\(.*?\)).*?(?<![\d.])-?[£$€]?\s*(-?[\d,]+\.\d{2})\s*$", re.I)
+_QTY_UNIT_AMOUNT_TOTAL_RE = re.compile(
+    r"^(.*?\D)\s+(\d+(?:\.\d+)?)\s+[£$€]?\s*(-?[\d,]+\.\d{2})\s+[£$€]?\s*(-?[\d,]+\.\d{2})(?:\s+\d+(?:\.\d+)?\s*%?)?\s*$", re.I)
+_DATED_VALUE_LINE_RE = re.compile(
+    r"^(.*?\S)\s+\d+(?:\.\d+)?\s+\d{2}/\d{2}/\d{2,4}\s+[A-Za-z]+\s+(-?\d+(?:\.\d{2})?)\s+[A-Za-z0-9]+\s+(-?\d+(?:\.\d{2})?)\s*$", re.I)
+_TRAILING_AMOUNT_RE = re.compile(
+    r"(?<![\d.])-?\s*[£$€]?\s*(-?[\d,]+\.\d{2})(?:\s*(?:[A-Za-z]{1,3}\d?|\d+(?:\.\d+)?\s*%))?\s*$")
+_TRAILING_SEPARATORS_RE = re.compile(r"[\s=:\-]+$")
+_ZERO_ANNUAL_FEE_RE = re.compile(r"Annual\s+Fee\s*=\s*[£$€]?\s*0\.00", re.I)
+_CONTINUATION_LINE_SKIP_RES = [re.compile(p, re.I) for p in [
+    r"^(Invoice|Credit)\s+No",
+    r"\b(schedule|contract|covering|page)\b",
+    r"^Planned\s+Preventative\s+Maintenance",
+    r"^Prepayment\s+Services",
+    r"^Response\s+Maintenance\s+Services",
+    r"^Credit\s+Billing\s+Services",
+]]
+
+
+def _first_match(patterns, text):
+    """The first pattern in `patterns` that matches `text`, as a Match or None."""
+    for pat in patterns:
+        if m := pat.search(text):
+            return m
+    return None
+
+
+# =============================================================================
 # 2. TEXT EXTRACTION & CLEANING
 # =============================================================================
 
 def normalise_date(date_str: str) -> str:
     if not date_str: return ""
     try:
-        clean_str = re.sub(r"(?<=\d)(st|nd|rd|th)\b", "", date_str.lower())
+        clean_str = _ORDINAL_SUFFIX_RE.sub("", date_str.lower())
         d = pd.to_datetime(clean_str, dayfirst=True, errors="coerce")
         return d.strftime("%d/%m/%y") if pd.notna(d) else date_str
     except Exception:
@@ -253,29 +324,29 @@ def candidate_invoice_numbers(lines):
     candidates = []
     text = "\n".join(lines)
 
-    for pat in RegexPatterns.INVOICE_FALLBACKS:
-        for m in re.finditer(pat, text, re.I | re.M):
+    for pat in _INVOICE_FALLBACK_RES:
+        for m in pat.finditer(text):
             if val := (m.group(1) or "").strip():
                 candidates.append({"value": val})
 
     for i, line in enumerate(lines):
-        if not re.search(RegexPatterns.INVOICE_STRICT_LABEL, line, re.I):
+        if not _INVOICE_STRICT_LABEL_RE.search(line):
             continue
 
-        same_line = re.search(RegexPatterns.INVOICE_STRICT_LABEL + r"\s*[:.\-]?\s*(" + RegexPatterns.DOCNO_VALUE + r")", line, re.I)
+        same_line = _INVOICE_STRICT_SAME_LINE_RE.search(line)
         next_line = lines[i + 1] if i + 1 < len(lines) else ""
 
         if same_line:
             candidates.append({"value": same_line.group(1)})
             continue
 
-        if next_match := re.search(r"^" + RegexPatterns.DOCNO_VALUE + r"$", next_line.strip(), re.I):
+        if next_match := _DOCNO_WHOLE_LINE_RE.search(next_line.strip()):
             candidates.append({"value": next_match.group(0)})
             continue
 
         if i + 2 < len(lines):
             joined_next = f"{next_line} {lines[i+2]}".strip()
-            if joined_match := re.search(r"\b(" + RegexPatterns.DOCNO_VALUE + r")\b", joined_next, re.I):
+            if joined_match := _DOCNO_WORD_BOUNDARY_RE.search(joined_next):
                 candidates.append({"value": joined_match.group(1)})
 
     seen, cleaned = set(), []
@@ -289,43 +360,43 @@ def candidate_invoice_numbers(lines):
 def candidate_credit_numbers(lines):
     candidates = []
     for i, line in enumerate(lines):
-        if not re.search(RegexPatterns.CREDIT_STRICT_LABEL, line, re.I):
+        if not _CREDIT_STRICT_LABEL_RE.search(line):
             continue
-        same_line = re.search(RegexPatterns.CREDIT_STRICT_LABEL + r"\s*[:.\-]?\s*(" + RegexPatterns.DOCNO_VALUE + r")", line, re.I)
+        same_line = _CREDIT_STRICT_SAME_LINE_RE.search(line)
         next_line = lines[i + 1] if i + 1 < len(lines) else ""
 
         if same_line:
             candidates.append({"value": same_line.group(1)})
-        elif next_match := re.search(r"^" + RegexPatterns.DOCNO_VALUE + r"$", next_line.strip(), re.I):
+        elif next_match := _DOCNO_WHOLE_LINE_RE.search(next_line.strip()):
             candidates.append({"value": next_match.group(0)})
     return candidates
 
 def candidate_credited_invoice_numbers(lines):
     text = "\n".join(lines)
     candidates = []
-    for pat in RegexPatterns.CREDITED_INVOICE_PATTERNS:
-        for m in re.finditer(pat, text, re.I | re.M):
+    for pat in _CREDITED_INVOICE_RES:
+        for m in pat.finditer(text):
             candidates.append({"value": m.group(1).strip()})
     return candidates
 
 def candidate_dates(lines):
     candidates = []
     for i, line in enumerate(lines):
-        if any(re.search(pat, line, re.I) for pat in RegexPatterns.DATE_FALSE_LABELS): continue
-        if not re.search(RegexPatterns.DATE_STRICT_LABEL, line, re.I): continue
+        if any(pat.search(line) for pat in _DATE_FALSE_LABEL_RES): continue
+        if not _DATE_STRICT_LABEL_RE.search(line): continue
 
-        same_line = next((re.search(pat, line) for pat in RegexPatterns.DATE_VALUES if re.search(pat, line)), None)
+        same_line = _first_match(_DATE_VALUE_RES, line)
         next_line = lines[i + 1] if i + 1 < len(lines) else ""
         next_match = None
 
-        if not same_line and not any(re.search(pat, next_line, re.I) for pat in RegexPatterns.DATE_FALSE_LABELS):
-            next_match = next((re.search(pat, next_line) for pat in RegexPatterns.DATE_VALUES if re.search(pat, next_line)), None)
+        if not same_line and not any(pat.search(next_line) for pat in _DATE_FALSE_LABEL_RES):
+            next_match = _first_match(_DATE_VALUE_RES, next_line)
 
         value = same_line.group(0) if same_line else (next_match.group(0) if next_match else "")
         if value:
             candidates.append({
                 "anchor_line": line,
-                "value": re.sub(r"^(\d{1,2})\.\s+", r"\1 ", value.strip())
+                "value": _DATE_ORDINAL_DOT_RE.sub(r"\1 ", value.strip())
             })
     return candidates
 
@@ -333,19 +404,19 @@ def candidate_amounts(lines):
     candidates = []
     for i, line in enumerate(lines):
         txt = (line or "").strip()
-        matched_label = next((label for label, pat in RegexPatterns.AMOUNT_PRIORITIES if re.search(pat, txt.lower(), re.I)), None)
+        matched_label = next((label for label, pat in _AMOUNT_PRIORITY_RES if pat.search(txt.lower())), None)
 
-        if not matched_label or any(re.search(p, txt, re.I) for p in RegexPatterns.AMOUNT_REJECTS):
+        if not matched_label or any(p.search(txt) for p in _AMOUNT_REJECT_RES):
             continue
 
-        raw_vals = re.findall(r"-?\s*[£$€]?\s*[\d,]+\.\d{2}", txt)
-        value = re.sub(r"[£$€\s,]", "", raw_vals[-1]) if raw_vals else ""
+        raw_vals = _MONEY_VALUE_RE.findall(txt)
+        value = _CURRENCY_AND_SPACE_RE.sub("", raw_vals[-1]) if raw_vals else ""
 
         if not value and i + 1 < len(lines):
             next_line = (lines[i + 1] or "").strip()
-            if not any(re.search(p, next_line, re.I) for p in RegexPatterns.AMOUNT_REJECTS):
-                next_vals = re.findall(r"-?\s*[£$€]?\s*[\d,]+\.\d{2}", next_line)
-                if next_vals: value = re.sub(r"[£$€\s,]", "", next_vals[-1])
+            if not any(p.search(next_line) for p in _AMOUNT_REJECT_RES):
+                next_vals = _MONEY_VALUE_RE.findall(next_line)
+                if next_vals: value = _CURRENCY_AND_SPACE_RE.sub("", next_vals[-1])
 
         if value:
             candidates.append({"label": matched_label, "value": value})
@@ -388,11 +459,11 @@ def pick_best_detail(candidates):
                 continue
             if any(p.search(low) for p in _DETAIL_HEADER_RES):
                 continue
-            if re.fullmatch(r"\d{2}/\d{2}/\d{2,4}", low):
+            if _DATE_ONLY_LINE_RE.fullmatch(low):
                 continue
-            if re.search(r"^(qty|quantity|unit|unit price|price|value|vat rate|vat identifier|discount %|receipt date|measure)$", low, re.I):
+            if _FIELD_HEADER_ONLY_RE.search(low):
                 continue
-            clean_line = re.sub(r"^([A-Za-z0-9.-]+)\s{3,}", "", ln.lstrip()).strip()
+            clean_line = _LEADING_REF_CODE_RE.sub("", ln.lstrip()).strip()
             if clean_line:
                 combined_filtered.append(clean_line)
     return "\n".join(combined_filtered).strip()
@@ -415,8 +486,8 @@ def pick_best_amount(candidates):
 
 def detect_document_type(lines, credit_number, invoice_number):
     text = "\n".join(lines[:120]).lower()
-    if credit_number or re.search(r"\bcredit\s+(note|memo)\b", text): return "credit_note"
-    if invoice_number or re.search(r"\binvoice\b", text): return "invoice"
+    if credit_number or _CREDIT_NOTE_HEADING_RE.search(text): return "credit_note"
+    if invoice_number or _INVOICE_WORD_RE.search(text): return "invoice"
     return "unknown"
 
 def detect_flat_site(detail_text: str) -> str:
@@ -463,8 +534,8 @@ def extract_line_items(detail_text: str):
     items, matched_time_charge_descs = [], set()
     lines = [line.strip() for line in (detail_text or "").splitlines() if line.strip()]
 
-    clean_amt = lambda val: re.sub(r"[£$€\s,]", "", (val or "").strip())
-    norm_space = lambda s: re.sub(r"\s+", " ", (s or "").strip())
+    clean_amt = lambda val: _CURRENCY_AND_SPACE_RE.sub("", (val or "").strip())
+    norm_space = lambda s: _WS_RE.sub(" ", (s or "").strip())
 
     def is_valid_charge(desc, amt_str):
         if len(desc) < 5: return False
@@ -483,7 +554,7 @@ def extract_line_items(detail_text: str):
         matched = False
 
         # Pattern 1: Time Charges
-        if m := re.match(r"^(Time charge(?: using .*?)?\s*\(.*?\)).*?(?<![\d.])-?[£$€]?\s*(-?[\d,]+\.\d{2})\s*$", line, re.I):
+        if m := _TIME_CHARGE_LINE_RE.match(line):
             desc = m.group(1).strip()
             matched_time_charge_descs.add(norm_space(desc).lower())
             items.append({"line_description": desc, "line_amount": clean_amt(m.group(2))})
@@ -494,44 +565,36 @@ def extract_line_items(detail_text: str):
             continue
 
         # Pattern 2: Standard Items
-        if m := re.match(r"^(.*?\D)\s+(\d+(?:\.\d+)?)\s+[£$€]?\s*(-?[\d,]+\.\d{2})\s+[£$€]?\s*(-?[\d,]+\.\d{2})(?:\s+\d+(?:\.\d+)?\s*%?)?\s*$", line, re.I):
+        if m := _QTY_UNIT_AMOUNT_TOTAL_RE.match(line):
             desc = f"{m.group(1).strip()} {m.group(2).strip()}".strip()
             items.append({"line_description": desc, "line_amount": clean_amt(m.group(4))})
             matched = True
             continue
 
         # Pattern 3: Dates mixed with values
-        if m := re.search(r"^(.*?\S)\s+\d+(?:\.\d+)?\s+\d{2}/\d{2}/\d{2,4}\s+[A-Za-z]+\s+(-?\d+(?:\.\d{2})?)\s+[A-Za-z0-9]+\s+(-?\d+(?:\.\d{2})?)\s*$", line, re.I):
+        if m := _DATED_VALUE_LINE_RE.search(line):
             desc = m.group(1).strip()
             items.append({"line_description": desc, "line_amount": clean_amt(m.group(3))})
             matched = True
             continue
 
         # Fallback Pattern
-        fallback_match = re.search(r"(?<![\d.])-?\s*[£$€]?\s*(-?[\d,]+\.\d{2})(?:\s*(?:[A-Za-z]{1,3}\d?|\d+(?:\.\d+)?\s*%))?\s*$", line)
+        fallback_match = _TRAILING_AMOUNT_RE.search(line)
         if fallback_match and "=" not in line:
             amt = clean_amt(fallback_match.group(1))
             desc = line[:fallback_match.start()].strip()
-            desc = re.sub(r"[\s=:\-]+$", "", desc).strip()
+            desc = _TRAILING_SEPARATORS_RE.sub("", desc).strip()
             if is_valid_charge(desc, amt):
                 items.append({"line_description": desc, "line_amount": amt})
                 matched = True
                 continue
 
-        zero_fee_match = re.search(r"Annual\s+Fee\s*=\s*[£$€]?\s*0\.00", line, re.I)
+        zero_fee_match = _ZERO_ANNUAL_FEE_RE.search(line)
 
         if not matched and zero_fee_match:
             items.append({"line_description": line, "line_amount": "0.00"})
         elif not matched and items and len(line) > 2:
-            skip_patterns = [
-                r"^(Invoice|Credit)\s+No",
-                r"\b(schedule|contract|covering|page)\b",
-                r"^Planned\s+Preventative\s+Maintenance",
-                r"^Prepayment\s+Services",
-                r"^Response\s+Maintenance\s+Services",
-                r"^Credit\s+Billing\s+Services",
-            ]
-            if any(re.search(p, line, re.I) for p in skip_patterns):
+            if any(p.search(line) for p in _CONTINUATION_LINE_SKIP_RES):
                 continue
             items[-1]["line_description"] += f" {line}"
 
