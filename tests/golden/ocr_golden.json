@@ -1,0 +1,94 @@
+{
+  "chosen_source": "ocr",
+  "columns": [
+    "file",
+    "document_type",
+    "invoice_date",
+    "invoice_number",
+    "credit_number",
+    "invoice_amount",
+    "detail",
+    "line_description",
+    "category",
+    "line_amount",
+    "vat_amount",
+    "line_total",
+    "in_scope"
+  ],
+  "dashboard_body_rows": 1,
+  "dashboard_headers": [
+    "file",
+    "document_type",
+    "invoice_date",
+    "invoice_number",
+    "credit_number",
+    "invoice_amount",
+    "detail",
+    "line_description",
+    "category",
+    "line_amount",
+    "vat_amount",
+    "line_total",
+    "in_scope",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"file\" placeholder=\"Filter file\">",
+    "<select class=\"col-filter\" data-col=\"document_type\"><option value=\"\">All</option></select>",
+    "<input type=\"text\" class=\"col-filter date-filter\" data-col=\"invoice_date\" placeholder=\"dd/mm/yy\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"invoice_number\" placeholder=\"Filter invoice_number\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"credit_number\" placeholder=\"Filter credit_number\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"invoice_amount\" placeholder=\"Filter invoice_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"detail\" placeholder=\"Filter detail\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_description\" placeholder=\"Filter line_description\">",
+    "<select class=\"col-filter\" data-col=\"category\"><option value=\"\">All</option></select>",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_amount\" placeholder=\"Filter line_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"vat_amount\" placeholder=\"Filter vat_amount\">",
+    "<input type=\"text\" class=\"col-filter\" data-col=\"line_total\" placeholder=\"Filter line_total\">",
+    "<select class=\"col-filter\" data-col=\"in_scope\"><option value=\"\">All</option></select>"
+  ],
+  "debug_artifacts": [
+    "scan_fixture.txt"
+  ],
+  "exceptions_sections": {
+    "Duplicate Filenames": "none",
+    "Duplicate Invoice Numbers & Amounts": "none",
+    "Errors": "none",
+    "Mismatches": "none",
+    "Missing Data": "none"
+  },
+  "line_item_count": 1,
+  "line_items": [
+    {
+      "amount": "125.00",
+      "description": "R0UT1NEMA1NTENANCEH0UR51000"
+    }
+  ],
+  "ocr_text_baselined": false,
+  "output_files": [
+    "2024/scan_fixture.pdf",
+    "extraction_exceptions.html",
+    "invoice_extraction.html",
+    "invoice_extraction.xlsx"
+  ],
+  "parsed_fields": {
+    "credit_number": "",
+    "invoice_amount": "150.00",
+    "invoice_date": "04/02/24",
+    "invoice_number": "ACME-0001"
+  },
+  "rows": [
+    {
+      "category": "",
+      "credit_number": "",
+      "detail": "Routine Maintenance - Hours 10.00 125.00",
+      "document_type": "invoice",
+      "file": "2024/scan_fixture.pdf",
+      "in_scope": "",
+      "invoice_amount": "150.0",
+      "invoice_date": "04/02/24",
+      "invoice_number": "ACME-0001",
+      "line_amount": "125.0",
+      "line_description": "Routine Maintenance - Hours 10.00",
+      "line_total": "150.0",
+      "vat_amount": "25.0"
+    }
+  ]
+}

@@ -14,6 +14,7 @@ The fixture is generated at test time from tests/make_fixtures.py — no
 binary fixture is checked in.
 """
 
+import json
 import re
 import shutil
 
@@ -22,7 +23,8 @@ import pytest
 
 import extractpdfs
 import make_fixtures as fx
-from conftest import InlineExecutor
+from conftest import InlineExecutor, ocr_normalise
+from test_golden_report import OCR_GOLDEN_PATH, _fail_with_diff, normalized_ocr_report
 
 needs_ocr_binaries = pytest.mark.skipif(
     shutil.which("pdftoppm") is None or shutil.which("tesseract") is None,
@@ -30,15 +32,9 @@ needs_ocr_binaries = pytest.mark.skipif(
            "(see README); skipping keeps the suite hermetic",
 )
 
-# Tesseract can misread glyphs differently between versions; normalise the
-# usual confusables before comparing, so the test tracks behaviour changes
-# rather than one font's quirks.
-_CONFUSABLES = str.maketrans({"O": "0", "o": "0", "I": "1", "l": "1",
-                              "i": "1", "S": "5", "s": "5", "B": "8", "|": "1"})
-
-
-def _ocr_normalise(text: str) -> str:
-    return re.sub(r"[^A-Z0-9]", "", text.upper().translate(_CONFUSABLES))
+# Tesseract can misread glyphs differently between versions; the shared
+# normaliser in conftest folds the usual confusables so the tests track
+# behaviour changes rather than one font's quirks.
 
 
 @pytest.fixture
@@ -58,8 +54,14 @@ def ocr_run(sandbox, monkeypatch, tmp_path):
     xlsx = sandbox / "Output" / "invoice_extraction.xlsx"
     assert xlsx.is_file(), "pipeline produced no Excel report"
     df = pd.read_excel(xlsx)
-    dump = sandbox / "_debug" / "scan_fixture.txt"
-    return {"df": df, "dump": dump.read_text(encoding="utf-8"), "sandbox": sandbox}
+    dumps = {p.name: p.read_text(encoding="utf-8")
+             for p in sorted(extractpdfs.Config.DEBUG_DIR.glob("*.txt"))}
+    return {
+        "df": df,
+        "dump": dumps["scan_fixture.txt"],
+        "sandbox": sandbox,
+        "normalized": normalized_ocr_report(df, extractpdfs.Config.OUTPUT_DIR, dumps),
+    }
 
 
 @needs_ocr_binaries
@@ -78,7 +80,7 @@ class TestOcrPath:
 
     def test_line_item_extracted_from_ocr_text(self, ocr_run):
         row = ocr_run["df"].iloc[0]
-        assert _ocr_normalise(str(row["line_description"])) == _ocr_normalise(fx.LINE_DESCRIPTION)
+        assert ocr_normalise(str(row["line_description"])) == ocr_normalise(fx.LINE_DESCRIPTION)
         assert float(row["line_amount"]) == 125.00
         assert float(row["line_total"]) == 150.00
 
@@ -94,3 +96,14 @@ class TestOcrPath:
             block = re.search(r"<h2>" + section + r"</h2>\s*(.*?)(?=</div>)", html, re.S)
             assert block is not None, section
             assert "None." in block.group(1), f"{section} should be empty: {block.group(1)[:200]}"
+
+
+@needs_ocr_binaries
+def test_ocr_report_matches_golden(ocr_run):
+    """OCR golden baseline: chosen source, parsed fields, normalized line
+    items, statuses and filed layout — not the raw OCR text."""
+    expected = json.loads(OCR_GOLDEN_PATH.read_text(encoding="utf-8"))
+    actual = ocr_run["normalized"]
+    if actual == expected:
+        return
+    _fail_with_diff(OCR_GOLDEN_PATH, expected, actual)
