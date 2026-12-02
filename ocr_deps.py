@@ -62,16 +62,23 @@ def _find_pdftoppm():
 
 
 def _version_line(exe) -> str:
-    """Best-effort first line of `--version` output (tools print to stderr)."""
-    try:
-        out = subprocess.run(
-            [str(exe), "--version"],
-            capture_output=True, text=True, timeout=15,
-        )
-        first = (out.stderr or out.stdout or "").strip().splitlines()
-        return first[0] if first else "version unknown"
-    except Exception as e:
-        return f"found, but not runnable ({e})"
+    """Best-effort first line of the tool's version banner.
+
+    tesseract prints it for `--version` (on stderr); pdftoppm only answers it
+    for `-v` and treats `--version` as an input filename.
+    """
+    for flag in ("--version", "-v"):
+        try:
+            out = subprocess.run(
+                [str(exe), flag],
+                capture_output=True, text=True, timeout=15,
+            )
+            first = (out.stderr or out.stdout or "").strip().splitlines()
+            if first and "error" not in first[0].lower():
+                return first[0]
+        except Exception as e:
+            return f"found, but not runnable ({e})"
+    return "found, version unknown"
 
 
 def apply_ocr_configuration():
