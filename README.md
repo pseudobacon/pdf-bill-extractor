@@ -143,6 +143,18 @@ to temporary files one at a time, so memory stays flat on long scans.
 Note: the HTML dashboard loads jQuery/DataTables from a CDN, so opening it
 requires internet access.
 
+## Tests
+
+```bash
+pip install -r requirements-dev.txt   # runtime deps + pytest
+python -m pytest tests/
+```
+
+The tests are hermetic (temp directories only, no network, no OCR binaries):
+regression tests for stale `_debug/` cleanup, plus an end-to-end run of
+`extractpdfs.main()` with extraction stubbed to verify reports are written
+and a failed master copy does not abort the run.
+
 ## Project layout
 
 | File | Purpose |
