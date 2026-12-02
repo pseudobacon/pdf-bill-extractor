@@ -152,3 +152,50 @@
   line items are found — the invoice is still extracted and reported, flagged
   as Missing Data + Amount Mismatch. Same in the pre-rewrite code, so not a
   regression; it is a heuristic limit worth checking against a real scan.
+
+## 2026-12-02 (later still) — rewrite validated against the real invoices
+
+**Done**
+- `ad8b334`: multi-line-item golden fixture + golden checks run one case per
+  baseline file (`tests/golden/report_multiline_golden.json`).
+- `57b50d3`: OCR golden baseline (`tests/golden/ocr_golden.json`) +
+  `ocr_normalise()` shared helper in `conftest`.
+
+**Validation — `252579.pdf` (real scan) and the Switch2 text-layer PDF**
+Run in throwaway worktrees under `/tmp` (baseline `64dc6eb`, current `d6690df`),
+each with its own `Input/`, `Output/` and `_debug/`; nothing real is committed.
+
+- Scan: no text layer (0 chars; one 1654×2338 JPEG at 200 dpi) and
+  `CHOSEN_SOURCE: ocr` — OCR genuinely used. `POPPLER_PATH` re-checked on it
+  against a poppler bin dir not on `PATH`: identical `_debug` dump.
+- Scan fields: number, date and amount extracted; detail block and 6 line
+  items found; 1 report row (the other 5 lines are £0.00, excluded from rows
+  as they always were); totals reconcile 372.24 + 74.45 = 446.69 = invoice
+  amount; filed `Output/2016/`; no false Missing Data / Mismatch flags.
+- Scan `_debug` vs `64dc6eb`: PARSED SUMMARY, DETAIL, LINE ITEMS and TOTAL
+  CHECK **identical**; raw OCR text and `LINES_REF` differ slightly (98 → 94
+  lines) because the rewrite renders grayscale and passes `--oem 3 --psm 6`
+  where the old code sent RGB images with no config. Classified as intentional
+  improvement + OCR/environment variation — every extracted value matches.
+- Text-layer control: text layer used (not OCR); `_debug` dump **byte-identical**
+  to `64dc6eb`; same filed destination. The non-OCR path did not regress.
+- Collapsed-header case: the real scan reads `Item Detail Quantity Unit Line
+  Value` then a bare `Charges` line, which anchors the detail block, so the
+  synthetic fixture's limitation did not bite it — same in both versions.
+  **Parser left unchanged**, per the no-guessing policy.
+- `process_pdf` compared function-for-function with `64dc6eb`: the only
+  difference is the all-£0.00-lines fix.
+- Notable: `64dc6eb` crashes (`UnboundLocalError` in `excel_report.py`) on
+  **both** real invoices and writes no reports at all — so report shape has no
+  baseline for them, and the rewrite turns a hard failure into a completed run.
+
+**Checks**
+- 23/23 tests pass with the OCR binaries (7 OCR-dependent). With them hidden:
+  16 passed, 7 skipped.
+- New baselines verified to catch a changed row amount, a flipped status flag,
+  a moved filed destination, and a dropped row; the OCR baseline verified to
+  catch a changed parsed amount.
+- pyflakes: nothing new. All files parse under the Python 3.10 feature gate.
+
+**Committed only:** test code, generated synthetic baselines (JSON), docs. No
+invoice PDFs, reports, `_debug` dumps or extracted real values.

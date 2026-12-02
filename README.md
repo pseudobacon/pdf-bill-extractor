@@ -167,20 +167,34 @@ python setup_check.py                  # confirms Poppler + Tesseract
 python -m pytest tests/test_ocr_path.py -v
 ```
 
-### Golden-output baseline
+### Golden-output baselines
 
-`tests/test_golden_report.py` compares a normalized view of the reports
-(columns and rows, filed-PDF layout, dashboard structure, which exceptions
-sections are populated) against `tests/golden/report_golden.json`. A mismatch
-prints a unified diff and the name of the command to re-baseline:
+`tests/test_golden_report.py` runs each fixture through the real pipeline and
+compares a normalized view of the reports (columns and rows, filed-PDF layout,
+dashboard structure, which exceptions sections are populated) against a
+baseline per case:
+
+| baseline | fixture | needs OCR |
+|---|---|---|
+| `tests/golden/report_golden.json` | single-line-item invoice, text layer | no |
+| `tests/golden/report_multiline_golden.json` | multi-line invoice: time charge, qty/unit/total, dated value, continuation, zero fee, ordinal date, Total ex/Inc VAT, flat filing | no |
+| `tests/golden/ocr_golden.json` | image-only (scanned) invoice, OCR path | yes (skips without it) |
+
+A mismatch prints a unified diff and the name of the command to re-baseline:
 
 ```bash
-python tests/update_golden.py   # prints the diff, then rewrites the baseline
+python tests/update_golden.py   # prints each diff, then rewrites the baselines
 ```
 
 Use it only when an output change is intentional, and review the diff before
-committing. The fixture is generated from `tests/make_fixtures.py` — no
-invoice PDFs or private data are checked in.
+committing — the baselines record what the pipeline currently produces, which
+is not necessarily what it ideally should. The OCR baseline holds normalized
+values (chosen source, parsed fields, line-item count and OCR-normalized line
+items, statuses, filed destination), **never raw OCR text**, which moves with
+Poppler/Tesseract versions and scan quality.
+
+Fixtures are generated from `tests/make_fixtures.py` — no invoice PDFs or
+private data are checked in.
 
 ## Project layout
 
