@@ -1019,23 +1019,44 @@ def main():
     print(f"{'='*60}\n")
 
     output_path_map = {}
+    master_copy_errors = []
+
+    def copy_master(result: dict, category: str, row: dict | None = None) -> str:
+        """Copy one master PDF into Output/.
+
+        A copy failure (disk full, permissions, ...) must not abort the
+        run before the reports are written: the invoice row is kept with
+        the original input path, and the failure is recorded in
+        ``master_copy_errors`` so it reaches the exceptions report.
+        """
+        try:
+            return copy_pdf_to_output(result["pdf"], category, row)
+        except Exception as e:
+            message = (f"Copy to Output failed ({category}): {e!r} — PDF not filed; "
+                       f"the report references the original input path. "
+                       f"Check disk space / permissions and re-run.")
+            master_copy_errors.append({"pdf": result["pdf"], "error": message})
+            print(f"ERROR: {message}")
+            print(f"       file: {result['pdf']}  category: {category}")
+            return result["pdf"]
+
     for result in kept_results:
-        output_rel = copy_pdf_to_output(result["pdf"], "kept", result["rows"][0])
+        output_rel = copy_master(result, "kept", result["rows"][0])
         output_path_map[result["pdf"]] = output_rel
         for r in result["rows"]: r["file"] = output_rel
 
     for result in flat_results:
-        output_rel = copy_pdf_to_output(result["pdf"], "flat", result["rows"][0])
+        output_rel = copy_master(result, "flat", result["rows"][0])
         output_path_map[result["pdf"]] = output_rel
         for r in result["rows"]: r["file"] = output_rel
 
     for result in not_morello_results:
-        output_rel = copy_pdf_to_output(result["pdf"], "not_morello", result["rows"][0])
+        output_rel = copy_master(result, "not_morello", result["rows"][0])
         output_path_map[result["pdf"]] = output_rel
         for r in result["rows"]: r["file"] = output_rel
 
     for result in duplicate_results:
-        output_path_map[result["pdf"]] = copy_pdf_to_output(result["pdf"], "duplicate")
+        output_path_map[result["pdf"]] = copy_master(result, "duplicate")
 
     # --- Move filename duplicates into Output/Duplicates ---
     for group in duplicate_filename_groups.values():
@@ -1061,6 +1082,11 @@ def main():
 
     for item in error_files + missing_data_files:
         item["pdf"] = output_path_map.get(item["pdf"], item["pdf"])
+
+    if master_copy_errors:
+        error_files.extend(master_copy_errors)
+        print(f"WARNING: {len(master_copy_errors)} master copy(ies) to Output/ failed — "
+              f"see the Errors section of the exceptions report.")
 
     rows = []
     for res in [kept_results, flat_results, not_morello_results]:
